@@ -433,6 +433,28 @@ module test_MossFwet
     end subroutine UpdateMossFwetLiq_SnowBuried_CanopyZero
 
     @Test
+    subroutine UpdateMossFwetLiq_SnowBuriedNoCapacity_CanopyZero(this)
+      ! By convention, we set fwet_moss_canopy_liq to zero when buried by snow, *even when there is no capacity*.
+      !
+      ! As UpdateMossFwetLiq_SnowBuried_CanopyZero, but making sure behavior is the same when there's no capacity. This could happen if the 0.1 floor on ELAI and ESAI is ever removed. See header of that test for more information.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 0._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0._r8                         ! canopy liquid water [mm H2O]
+      real(r8), parameter :: expect_fwet_moss_canopy_liq = 0._r8    ! by convention; see test header
+      real(r8), parameter :: exposed_vai = 0._r8                    ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_liqvol_top = 0.1875_r8             ! liquid volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = h2o_liqvol_top / watsat_top
+
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
+
+      @assertEqual(expect_fwet_moss_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_liq, tolerance=tol)
+
+    end subroutine UpdateMossFwetLiq_SnowBuriedNoCapacity_CanopyZero
+
+    @Test
     subroutine UpdateMossFwetLiq_StoreAboveCapacity_CanopyClampedToOne(this)
       ! If the HLM says liquid storage is above capacity, fwet_moss_canopy_liq must not exceed 1. At the time of writing, this can happen because drip in CLM only happens on timesteps with precipitation -- if liquid storage starts at capacity on a day with no precipitation where exposed VAI decreases, it'll go above 1.
       class(TestMossFwet), intent(inout) :: this                    ! test object
@@ -854,6 +876,33 @@ module test_MossFwet
       @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
 
     end subroutine UpdateMossFwetTot_SnowBuried_CanopyOne
+
+    @Test
+    subroutine UpdateMossFwetTot_SnowBuriedNoCapacity_CanopyOne(this)
+      ! When there is no capacity due to burial, fwet_moss_canopy_tot must be set to 1.
+      !
+      ! As UpdateMossFwetTot_SnowBuried_CanopyOne, but making sure behavior is the same when there's no capacity. This could happen if the 0.1 floor on ELAI and ESAI is ever removed.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 0._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0._r8                         ! canopy liquid water [mm H2O]
+      real(r8), parameter :: snocanmx = 0._r8                       ! canopy snow water capacity [mm H2O]
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: expect_proxy = 1._r8                   ! by convention (see test header)
+      real(r8), parameter :: exposed_vai = 0._r8                    ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      ! Note that we're not testing soil total water here
+      real(r8), parameter :: h2o_totvol_top = 0.125_r8             ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_fwet_liq, this%patch%fwet_moss_liq, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_SnowBuriedNoCapacity_CanopyOne
 
     @Test
     subroutine UpdateMossFwetTot_SnowBuried_CanopyOne_DryCanopy(this)
