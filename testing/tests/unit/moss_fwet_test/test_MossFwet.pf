@@ -429,6 +429,9 @@ module test_MossFwet
       @assertEqual(expect_fwet_moss_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
       @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
       @assertEqual(expect_soil, this%patch%fwet_moss_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_soil_tot, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(marker_fwet_tot, this%patch%fwet_moss_tot, tolerance=tol)
 
     end subroutine UpdateMossFwetLiq_SnowBuried_CanopyZero
 
@@ -451,6 +454,9 @@ module test_MossFwet
       @assertEqual(expect_fwet_moss_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
       @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
       @assertEqual(expect_soil, this%patch%fwet_moss_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_soil_tot, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(marker_fwet_tot, this%patch%fwet_moss_tot, tolerance=tol)
 
     end subroutine UpdateMossFwetLiq_SnowBuriedNoCapacity_CanopyZero
 
