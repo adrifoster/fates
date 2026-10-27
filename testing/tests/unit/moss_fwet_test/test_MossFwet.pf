@@ -414,6 +414,8 @@ module test_MossFwet
     subroutine UpdateMossFwetLiq_SnowBuried_CanopyZero(this)
       ! By convention, we set fwet_moss_canopy_liq to zero when buried by snow. This is to force the
       ! moss liquid proxy, fwet_moss_liq, to use the soil saturation in such cases. At the time of writing, this avoids potentially weird results due to a FATES floor on LAI and SAI. Once that's removed, this convention is still useful, because a patch with ELAI+ESAI=0 would have zero water capacity.
+      !
+      ! This test also covers the case where there is no foliage at all in the patch.
       class(TestMossFwet), intent(inout) :: this                    ! test object
       real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
       real(r8), parameter :: liqcan = 1.75_r8                       ! canopy liquid water [mm H2O]
@@ -440,6 +442,8 @@ module test_MossFwet
       ! By convention, we set fwet_moss_canopy_liq to zero when buried by snow, *even when there is no capacity*.
       !
       ! As UpdateMossFwetLiq_SnowBuried_CanopyZero, but making sure behavior is the same when there's no capacity. This could happen if the 0.1 floor on ELAI and ESAI is ever removed. See header of that test for more information.
+      !
+      ! This test also covers the case where there is no foliage at all in the patch.
       class(TestMossFwet), intent(inout) :: this                    ! test object
       real(r8), parameter :: liqcanmx = 0._r8                       ! canopy liquid water capacity [mm H2O]
       real(r8), parameter :: liqcan = 0._r8                         ! canopy liquid water [mm H2O]
@@ -909,6 +913,68 @@ module test_MossFwet
       @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
 
     end subroutine UpdateMossFwetTot_SnowBuriedNoCapacity_CanopyOne
+
+    @Test
+    subroutine UpdateMossFwetTot_NoFoliage_ProxyTakesSoil(this)
+      ! When there is no live vegetation, the moisture proxy should take the soil's value.
+      !
+      ! This ensures justifiable behavior for moss fuel moisture.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      ! Nonzero values for water content, even though there is no foliage, to ensure that canopy water content is not considered. At present, this can actually happen because of the 0.1 [LS]AI floor.
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 1.75_r8                       ! canopy liquid water [mm H2O]
+      ! Nonzero values for water content, even though there is no foliage, to ensure that canopy water content is not considered. At present, this can actually happen because of the 0.1 [LS]AI floor.
+      real(r8), parameter :: snocanmx = 6._r8                       ! canopy snow water capacity [mm H2O]
+      real(r8), parameter :: snocan = 5._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 0._r8                    ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 0._r8                      ! total LAI+SAI [m2/m2]
+      ! Fractional soil water content intentionally smaller than fractional canopy water content for either liquid or snow water
+      real(r8), parameter :: h2o_totvol_top = 0.125_r8             ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = h2o_totvol_top / watsat_top  ! [0-1]
+      real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
+      real(r8), parameter :: expect_canopy_tot = 0._r8              ! by convention [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_fwet_liq, this%patch%fwet_moss_liq, tolerance=tol)
+    end subroutine UpdateMossFwetTot_NoFoliage_ProxyTakesSoil
+
+    @Test
+    subroutine UpdateMossFwetTot_NoFoliageNoCapacity_CanopyZero(this)
+      ! When there is no live vegetation and no canopy water capacity, the moisture proxy should take the soil's value without aborting.
+      !
+      ! This ensures justifiable behavior for moss fuel moisture after the 0.1 [LS]AI floor is removed.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      ! Nonzero values for water content, even though capacity is zero, to throw an error in case division by zero capacity is attempted.
+      real(r8), parameter :: liqcanmx = 0._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 1.75_r8                       ! canopy liquid water [mm H2O]
+      ! Nonzero values for water content, even though capacity is zero, to throw an error in case division by zero capacity is attempted.
+      real(r8), parameter :: snocanmx = 0._r8                       ! canopy snow water capacity [mm H2O]
+      real(r8), parameter :: snocan = 5._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 0._r8                    ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 0._r8                      ! total LAI+SAI [m2/m2]
+      ! Fractional soil water content intentionally smaller than fractional canopy water content for either liquid or snow water
+      real(r8), parameter :: h2o_totvol_top = 0.125_r8             ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = h2o_totvol_top / watsat_top  ! [0-1]
+      real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
+      real(r8), parameter :: expect_canopy_tot = 0._r8              ! by convention [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_fwet_liq, this%patch%fwet_moss_liq, tolerance=tol)
+    end subroutine UpdateMossFwetTot_NoFoliageNoCapacity_CanopyZero
 
     @Test
     subroutine UpdateMossFwetTot_SnowBuried_CanopyOne_DryCanopy(this)
