@@ -927,6 +927,9 @@ module FatesPatchMod
       real(r8),                intent(in)    :: watsat_top   ! porosity of top soil layer [m3/m3]
 
       this%fwet_moss_soil_liq = MossSoilSaturation(h2o_liqvol_top, watsat_top)
+      if (exposed_vai <= 0._r8) then
+         this%fwet_moss_canopy_liq = 0._r8
+      else
          if (liqcanmx <= nearzero) then
             write(fates_log(), *) 'exposed_vai = ', exposed_vai
             write(fates_log(), *) 'liqcan      = ', liqcan
@@ -935,9 +938,6 @@ module FatesPatchMod
             ! return call is needed for unit testing
             return
          end if
-      if (exposed_vai <= 0._r8) then
-         this%fwet_moss_canopy_liq = 0._r8
-      else
          this%fwet_moss_canopy_liq = CanopyStorageFraction(liqcan, liqcanmx)
       end if
       this%fwet_moss_liq = max(this%fwet_moss_soil_liq, this%fwet_moss_canopy_liq)
@@ -974,6 +974,14 @@ module FatesPatchMod
       real(r8),                intent(in)    :: watsat_top      ! porosity of top soil layer [m3/m3]
 
       this%fwet_moss_soil_tot = MossSoilSaturation(h2o_totvol_top, watsat_top)
+      if (exposed_vai <= 0._r8) then
+         ! Ensure that snow-buried moss is not read as dry, but rather fully saturated
+         if (total_vai > 0._r8) then
+            this%fwet_moss_canopy_tot = 1._r8
+         else
+            this%fwet_moss_canopy_tot = 0._r8
+         end if
+      else
          if (liqcanmx <= nearzero) then
             write(fates_log(), *) 'exposed_vai = ', exposed_vai
             write(fates_log(), *) 'liqcan      = ', liqcan
@@ -989,14 +997,6 @@ module FatesPatchMod
             ! return call is needed for unit testing
             return
          end if
-      if (exposed_vai <= 0._r8) then
-         ! Ensure that snow-buried moss is not read as dry, but rather fully saturated
-         if (total_vai > 0._r8) then
-            this%fwet_moss_canopy_tot = 1._r8
-         else
-            this%fwet_moss_canopy_tot = 0._r8
-         end if
-      else
          this%fwet_moss_canopy_tot = max(CanopyStorageFraction(liqcan, liqcanmx), CanopyStorageFraction(snocan, snocanmx))
       end if
       this%fwet_moss_tot = max(this%fwet_moss_soil_tot, this%fwet_moss_canopy_tot)
