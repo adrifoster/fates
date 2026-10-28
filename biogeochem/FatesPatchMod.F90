@@ -974,7 +974,7 @@ module FatesPatchMod
       real(r8),                intent(in)    :: watsat_top      ! porosity of top soil layer [m3/m3]
 
       this%fwet_moss_soil_tot = MossSoilSaturation(h2o_totvol_top, watsat_top)
-      if (exposed_vai <= 0._r8) then
+      if (exposed_vai <= 0._r8 .and. total_vai > 0._r8) then
          ! Ensure that snow-buried moss is not read as dry, but rather fully saturated
          if (total_vai > 0._r8) then
             this%fwet_moss_canopy_tot = 1._r8
