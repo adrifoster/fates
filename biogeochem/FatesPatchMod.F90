@@ -979,7 +979,7 @@ module FatesPatchMod
          if (total_vai > 0._r8) then
             this%fwet_moss_canopy_tot = 1._r8
          else
-            this%fwet_moss_canopy_tot = 1._r8
+            this%fwet_moss_canopy_tot = 0._r8
          end if
       else
          if (liqcanmx <= nearzero) then
