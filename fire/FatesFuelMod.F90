@@ -270,6 +270,8 @@ module FatesFuelMod
         ! (MEF - hlm_moss_fuel_moisture_*_intercept)/hlm_moss_fuel_moisture_*_slope, both
         ! set by the host; at the shipped intercept of 0 and slope of 0.7 that puts both
         ! moss classes' extinction at fwet_moss_tot = 0.354.
+        !
+        ! On a patch with no live vegetation, fwet_moss_tot is taken from the soil proxy.
         if (fuel_classes%moss_classes_present()) then
           moisture(fuel_classes%live_moss()) = max(0.0_r8,                              &
             hlm_moss_fuel_moisture_live_intercept + hlm_moss_fuel_moisture_live_slope*fwet_moss_tot)

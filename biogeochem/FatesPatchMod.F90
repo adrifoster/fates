@@ -928,6 +928,7 @@ module FatesPatchMod
 
       this%fwet_moss_soil_liq = MossSoilSaturation(h2o_liqvol_top, watsat_top)
       if (exposed_vai <= 0._r8) then
+         ! Because this subroutine doesn't take total_vai (see UpdateMossFwetTot), it can't distinguish between snow-buried live vegetation (exposed_vai <= 0._r8) and zero live foliage (total_vai <= 0._r8). Fortunately, it's fine to do the same thing either way: force the liquid proxy to ignore any canopy moisture and use the soil proxy instead. This avoids possible endrun below, as well as avoiding spurious moisture due to the current [LS]AI floor of 0.1.
          this%fwet_moss_canopy_liq = 0._r8
       else
          if (liqcanmx <= nearzero) then
@@ -960,6 +961,9 @@ module FatesPatchMod
       ! h2o_totvol_top comes from bc_in%h2o_totvol_sl(1), which the HLM fills every timestep
       ! with liquid plus ice.
       !
+      ! Explicitly handles situations where all vegetation is buried by snow or where there is no
+      ! live vegetation at all.
+      !
       ! Called every timestep by UpdateMossWetness().
 
       ! ARGUMENTS:
@@ -979,6 +983,7 @@ module FatesPatchMod
          if (total_vai > 0._r8) then
             this%fwet_moss_canopy_tot = 1._r8
          else
+            ! There is no live vegetation. We thus set the canopy proxy to 0 so that the total proxy uses the soil proxy instead. This is important for moss litter moisture to get a reasonable value, since we don't prognostically track moss litter water like we do canopy water. This avoids possible endrun below, as well as avoiding spurious moisture due to the current [LS]AI floor of 0.1.
             this%fwet_moss_canopy_tot = 0._r8
          end if
       else
