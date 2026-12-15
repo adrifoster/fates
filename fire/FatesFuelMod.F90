@@ -12,6 +12,8 @@ module FatesFuelMod
   implicit none
   private
 
+  public :: CalculateFuelMoistureNesterov
+
   type, public :: fuel_type
     
     real(r8) :: loading(num_fuel_classes)            ! fuel loading of each fuel class [kgC/m2]
@@ -106,7 +108,7 @@ module FatesFuelMod
     !-------------------------------------------------------------------------------------
 
     subroutine UpdateLoading(this, leaf_litter, twig_litter, small_branch_litter,     &
-        large_branch_litter, trunk_litter, live_grass)
+        large_branch_litter, trunk_litter, live_grass, moss)
       ! DESCRIPTION:
       !   Updates loading for each fuel type
 
@@ -118,6 +120,7 @@ module FatesFuelMod
       real(r8),         intent(in)    :: large_branch_litter ! input leaf litter [kgC/m2]
       real(r8),         intent(in)    :: trunk_litter        ! input leaf litter [kgC/m2]
       real(r8),         intent(in)    :: live_grass          ! input live grass [kgC/m2]
+      real(r8),         intent(in)    :: moss                ! input moss [kgC/m2]
 
       this%loading(fuel_classes%dead_leaves()) = leaf_litter
       this%loading(fuel_classes%twigs()) = twig_litter
@@ -125,6 +128,7 @@ module FatesFuelMod
       this%loading(fuel_classes%large_branches()) = large_branch_litter
       this%loading(fuel_classes%live_grass()) = live_grass
       this%loading(fuel_classes%trunks()) = trunk_litter
+      this%loading(fuel_classes%moss()) = moss
 
     end subroutine UpdateLoading
 
@@ -186,15 +190,21 @@ module FatesFuelMod
 
     !-------------------------------------------------------------------------------------
     
-    subroutine UpdateFuelMoisture(this, sav_fuel, drying_ratio, fireWeatherClass)
+    subroutine UpdateFuelMoisture(this, sav_fuel, drying_ratio, fireWeatherClass,     &
+        moss_moisture)
       ! DESCRIPTION:
       !   Updates fuel moisture depending on what fire weather class is in use
+      !
+      !   Moss moisture can instead be supplied from outside the fire weather index 
+      !   (moss_moisture), since moss water content is tied to the ground surface rather
+      !   than to atmospheric drying
       
       ! ARGUMENTS:
       class(fuel_type),    intent(inout) :: this                       ! fuel class
       real(r8),            intent(in)    :: sav_fuel(num_fuel_classes) ! surface area to volume ratio of all fuel types [/cm]
       real(r8),            intent(in)    :: drying_ratio               ! drying ratio
       class(fire_weather), intent(in)    :: fireWeatherClass           ! fireWeatherClass
+      real(r8), optional,  intent(in)    :: moss_moisture              ! moss moisture, overrides fire-weather value [m3/m3]
       
       real(r8) :: moisture(num_fuel_classes)               ! fuel moisture [m3/m3]
       real(r8) :: moisture_of_extinction(num_fuel_classes) ! fuel moisture of extinction [m3/m3]
@@ -212,6 +222,11 @@ module FatesFuelMod
             write(fates_log(), *) 'Choose a different fire weather class or upate this subroutine.'
             call endrun(msg=errMsg( __FILE__, __LINE__))
         end select
+        
+        ! externally-supplied moss moisture
+        if (present(moss_moisture)) then
+          moisture(fuel_classes%moss()) = moss_moisture
+        end if
         
         this%average_moisture_notrunks = 0.0_r8
         this%MEF_notrunks = 0.0_r8
@@ -410,14 +425,11 @@ module FatesFuelMod
         if (rel_moisture <= SF_val_min_moisture(i)) then
           ! very dry litter
           this%frac_burnt(i) = 1.0_r8 
-        else if (rel_moisture > SF_val_min_moisture(i) .and. rel_moisture <= SF_val_mid_moisture(i)) then
+        else if (rel_moisture > SF_val_min_moisture(i) .and. rel_moisture <= 1.0_r8) then
           ! low to medium moisture
-          this%frac_burnt(i) = max(0.0_r8, min(1.0_r8, SF_val_low_moisture_Coeff(i) - &
-            SF_val_low_moisture_Slope(i)*rel_moisture))
-        else if (rel_moisture > SF_val_mid_moisture(i) .and. rel_moisture <= 1.0_r8) then
-          ! medium to high moisture
-          this%frac_burnt(i) = max(0.0_r8, min(1.0_r8, SF_val_mid_moisture_Coeff(i) - &
-            SF_val_mid_moisture_Slope(i)*rel_moisture))
+          this%frac_burnt(i) = max(0.0_r8, min(1.0_r8, SF_val_low_moisture_Coeff(i)*rel_moisture**2 + &
+            SF_val_low_moisture_Slope(i)*rel_moisture + SF_val_mid_moisture_Coeff(i)))
+          
         else 
           ! very wet litter
           this%frac_burnt(i) = 0.0_r8  

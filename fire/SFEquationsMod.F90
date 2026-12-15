@@ -26,6 +26,7 @@ module SFEquationsMod
   public :: PropagatingFlux
   public :: ForwardRateOfSpread
   public :: BackwardRateOfSpread
+  public :: FireDangerIndex
   public :: FireDuration
   public :: LengthToBreadth
   public :: FireSize
@@ -342,6 +343,27 @@ module SFEquationsMod
       BackwardRateOfSpread = ros_front*exp(-0.012_r8*wind_speed)
  
     end function BackwardRateOfSpread
+
+    !-------------------------------------------------------------------------------------
+    
+    real(r8) function FireDangerIndex(fdi_alpha, fire_weather_index)
+      !
+      !  DESCRIPTION:
+      !  Calculates fire danger index (FDI) [0-1]
+      !
+      !  Equation 7 from Venevsky et al. GCB 2002 (modification of equation 8 in 
+      !  Thonicke et al. 2010)
+      !  FDI 0.1 = low, 0.3 moderate, 0.75 high, and 1 = extreme ignition potential 
+      !  for alpha 0.000337
+      !
+
+      ! ARGUMENTS:
+      real(r8), intent(in) :: fdi_alpha          ! FDI scaling parameter [unitless]
+      real(r8), intent(in) :: fire_weather_index ! fire weather index (e.g. Nesterov)
+
+      FireDangerIndex = 1.0_r8 - exp(-fdi_alpha*fire_weather_index)
+
+    end function FireDangerIndex
 
     !-------------------------------------------------------------------------------------
     

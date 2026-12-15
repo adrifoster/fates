@@ -5,23 +5,26 @@ module FatesFuelClassesMod
   implicit none
   private
 
-  integer, parameter, public :: num_fuel_classes = 6 ! number of total fuel classes  
+  integer, parameter, public :: num_fuel_classes = 7 ! number of total fuel classes  
     
   type :: fuel_classes_type
-    ! There are six fuel classes:
+    ! There are seven fuel classes:
     ! 1) twigs, 2) small branches, 3) large branches 4) trunks
-    ! 5) dead leaves, 6) live grass
+    ! 5) dead leaves, 6) live grass, 7) moss
+    ! NOTE: classes 1-4 must match the CWD (ncwd) ordering used by the litter code,
+    ! and the order must match the fates_litterclass dimension of the parameter file
     integer, private :: twigs_i = 1          ! array index for twigs pool
     integer, private :: small_branches_i = 2 ! array index for small branches pool
     integer, private :: large_branches_i = 3 ! array index for large branches pool
     integer, private :: dead_leaves_i = 5    ! array index for dead leaves pool
     integer, private :: live_grass_i = 6     ! array index for live grass pool
     integer, private :: trunks_i = 4         ! array index for trunks pool
+    integer, private :: moss_i = 7           ! array index for moss pool
 
     contains 
 
     procedure :: twigs, small_branches, large_branches, trunks
-    procedure :: dead_leaves, live_grass
+    procedure :: dead_leaves, live_grass, moss
 
   end type fuel_classes_type
 
@@ -59,5 +62,10 @@ module FatesFuelClassesMod
     class(fuel_classes_type), intent(in) :: this 
     live_grass = this%live_grass_i
   end function live_grass 
+
+  integer function moss(this)
+    class(fuel_classes_type), intent(in) :: this 
+    moss = this%moss_i
+  end function moss 
 
 end module FatesFuelClassesMod

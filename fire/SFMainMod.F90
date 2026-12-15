@@ -32,12 +32,22 @@ module SFMainMod
   use FatesInterfaceTypesMod, only : numpft
   use FatesAllometryMod,      only : CrownDepth
   use FatesFuelClassesMod,    only : fuel_classes
-  
+  use FatesFuelMod,           only : fuel_type
+  use SFFireWeatherMod,       only : fire_weather
+
   implicit none
   private
 
   public :: DailyFireModel
   public :: UpdateFuelCharacteristics
+
+  ! single-fuel/patch-level routines, callable outside of a site/patch structure
+  ! (used by the site-level routines below and by functional tests)
+  public :: UpdateFuelProperties
+  public :: CalculateFuelRateOfSpread
+  public :: CalculateFuelConsumed
+  public :: DetermineFireType
+  public :: CalculateNonRxFracBurnt
 
   ! ======================================================================================
 
@@ -148,16 +158,13 @@ contains
     !  Updates fuel characteristics on each patch of the site
     !
 
-    use SFParamsMod, only : SF_val_drying_ratio, SF_val_SAV, SF_val_FBD
-
     ! ARGUMENTS:
     type(ed_site_type), intent(in), target :: currentSite  ! site object
 
     ! LOCALS:
     type(fates_patch_type), pointer :: currentPatch ! FATES patch 
     type(litter_type),      pointer :: litter       ! pointer to patch litter class
-    real(r8) :: MEF_trunks, fuel_moisture_trunks
-    
+
     currentPatch => currentSite%oldest_patch 
     do while(associated(currentPatch))  
 
@@ -167,28 +174,53 @@ contains
         call currentPatch%UpdateLiveGrass()
 
         ! update fuel loading [kgC/m2]
+        ! TODO: moss fuel is zero until there is a moss pool on the patch (dynamic moss)
         litter => currentPatch%litter(element_pos(carbon12_element))
         call currentPatch%fuel%UpdateLoading(sum(litter%leaf_fines(:)),                  &
           litter%ag_cwd(1), litter%ag_cwd(2), litter%ag_cwd(3), litter%ag_cwd(4),        &
-          currentPatch%livegrass)
-            
-        ! sum up fuel classes and calculate fractional loading for each
-        call currentPatch%fuel%SumLoading()
-        call currentPatch%fuel%CalculateFractionalLoading()
-          
-        ! calculate fuel moisture [m3/m3]
-        call currentPatch%fuel%UpdateFuelMoisture(SF_val_SAV, SF_val_drying_ratio,       &
-          currentSite%fireWeather)
-        
-        ! calculate geometric properties
-        call currentPatch%fuel%AverageBulkDensity_NoTrunks(SF_val_FBD)
-        call currentPatch%fuel%AverageSAV_NoTrunks(SF_val_SAV)
-            
-      end if 
+          currentPatch%livegrass, 0.0_r8)
+
+        ! update aggregate fuel properties (loading, moisture, geometry)
+        call UpdateFuelProperties(currentPatch%fuel, currentSite%fireWeather)
+
+      end if
       currentPatch => currentPatch%younger
-    end do 
+    end do
 
   end subroutine UpdateFuelCharacteristics
+
+  !---------------------------------------------------------------------------------------
+
+  subroutine UpdateFuelProperties(fuel, fireWeather, moss_moisture)
+    !
+    !  DESCRIPTION:
+    !  Updates aggregate properties of a fuel object whose loading has already been set:
+    !  total and fractional loading, fuel moisture, bulk density, and SAV
+    !
+    !  Operates on a single fuel object so it can be called outside of a site/patch
+    !  structure (e.g. functional tests)
+    !
+
+    use SFParamsMod, only : SF_val_drying_ratio, SF_val_SAV, SF_val_FBD
+
+    ! ARGUMENTS:
+    type(fuel_type),     intent(inout) :: fuel        ! fuel object
+    class(fire_weather), intent(in)    :: fireWeather ! fire weather object
+    real(r8), optional,  intent(in)    :: moss_moisture ! moss moisture, overrides fire-weather value [m3/m3]
+
+    ! sum up fuel classes and calculate fractional loading for each
+    call fuel%SumLoading()
+    call fuel%CalculateFractionalLoading()
+
+    ! calculate fuel moisture [m3/m3]
+    call fuel%UpdateFuelMoisture(SF_val_SAV, SF_val_drying_ratio, fireWeather,         &
+      moss_moisture)
+
+    ! calculate geometric properties
+    call fuel%AverageBulkDensity_NoTrunks(SF_val_FBD)
+    call fuel%AverageSAV_NoTrunks(SF_val_SAV)
+
+  end subroutine UpdateFuelProperties
 
   !---------------------------------------------------------------------------------------
   
@@ -202,6 +234,7 @@ contains
     use EDParamsMod,            only : cg_strikes
     use EDParamsMod,            only : ED_val_nignitions
     use SFParamsMod,            only : SF_val_fdi_alpha
+    use SFEquationsMod,         only : FireDangerIndex
     use FatesConstantsMod,      only : years_per_day
 
     ! ARGUMENTS:
@@ -231,7 +264,8 @@ contains
       cloud_to_ground_strikes = 1.0_r8   
     else  
       ! USING LIGHTNING STRIKE DATA
-      currentSite%FDI  = 1.0_r8 - exp(-SF_val_fdi_alpha*currentSite%fireWeather%fire_weather_index)
+      currentSite%FDI = FireDangerIndex(SF_val_fdi_alpha,                                &
+        currentSite%fireWeather%fire_weather_index)
       cloud_to_ground_strikes = cg_strikes
     end if
 
@@ -271,80 +305,107 @@ contains
     !  each patch of a site
     !
 
-    use SFParamsMod,    only : SF_val_miner_total, SF_val_part_dens
-    use SFEquationsMod, only : OptimumPackingRatio, ReactionIntensity
-    use SFEquationsMod, only : HeatofPreignition, EffectiveHeatingNumber
-    use SFEquationsMod, only : WindFactor, PropagatingFlux
-    use SFEquationsMod, only : ForwardRateOfSpread, BackwardRateOfSpread
-
     ! ARGUMENTS:
     type(ed_site_type), intent(in), target :: currentSite ! site object
 
     ! LOCALS:
     type(fates_patch_type), pointer :: currentPatch ! patch object 
-    real(r8)                        :: beta         ! packing ratio [unitless]
-    real(r8)                        :: beta_op      ! optimum packing ratio [unitless]
-    real(r8)                        :: beta_ratio   ! relative packing ratio [unitless]
-    real(r8)                        :: i_r          ! reaction intensity [kJ/m2/min]
-    real(r8)                        :: xi           ! propagating flux ratio [unitless]
-    real(r8)                        :: eps          ! effective heating number [unitless]
-    real(r8)                        :: phi_wind     ! wind factor [unitless]
-    real(r8)                        :: q_ig         ! heat of pre-ignition [kJ/kg]
 
     currentPatch => currentSite%oldest_patch
     do while(associated(currentPatch))
+      
+      ! NOTE: if there is no fuel, ROS_front and ROS_back are not updated
       if (currentPatch%nocomp_pft_label /= nocomp_bareground .and.                       &
         currentPatch%fuel%non_trunk_loading > nearzero) then
         
-        ! fraction of fuel array volume occupied by fuel, i.e. compactness of fuel bed [unitless]
-        ! Rothermel 1972 Eq. 31
-        beta = currentPatch%fuel%bulk_density_notrunks/SF_val_part_dens
-        
-        ! optimum packing ratio [unitless]
-        beta_op = OptimumPackingRatio(currentPatch%fuel%SAV_notrunks)
-        
-        ! relative packing ratio [unitless]
-        if (beta_op < nearzero) then 
-          beta_ratio = 0.0_r8
-        else
-          beta_ratio = beta/beta_op
-        end if
-        
-        ! remove mineral content from fuel load per Thonicke 2010 
-        currentPatch%fuel%non_trunk_loading = currentPatch%fuel%non_trunk_loading*(1.0_r8 - SF_val_miner_total) 
-        
-        ! reaction intensity [kJ/m2/min]
-        i_r = ReactionIntensity(currentPatch%fuel%non_trunk_loading/0.45_r8,             &
-          currentPatch%fuel%SAV_notrunks, beta_ratio,                                    &
-          currentPatch%fuel%average_moisture_notrunks, currentPatch%fuel%MEF_notrunks)
-   
-        ! heat of preignition [kJ/kg] 
-        q_ig = HeatofPreignition(currentPatch%fuel%average_moisture_notrunks)
-
-        ! effective heating number [unitless]
-        eps = EffectiveHeatingNumber(currentPatch%fuel%SAV_notrunks)
-        
-        ! wind factor [unitless]
-        phi_wind = WindFactor(currentSite%fireWeather%effective_windspeed, beta_ratio,      &
-         currentPatch%fuel%SAV_notrunks)
-
-        ! propagating flux [unitless]       
-        xi = PropagatingFlux(beta, currentPatch%fuel%SAV_notrunks)
-        
-        ! forward rate of spread [m/min]
-        currentPatch%ROS_front = ForwardRateOfSpread(currentPatch%fuel%bulk_density_notrunks, &
-         eps, q_ig, i_r, xi, phi_wind)
-
-        ! backwards rate of spread [m/min]
-        !  backward ROS wind not changed by vegetation - so use wind, not effective_windspeed
-        currentPatch%ROS_back = BackwardRateOfSpread(currentPatch%ROS_front,             &
-         currentSite%wind)
+        call CalculateFuelRateOfSpread(currentPatch%fuel,                                &
+          currentSite%fireWeather%effective_windspeed, currentSite%wind,                 &
+          currentPatch%ROS_front, currentPatch%ROS_back)
 
       end if 
       currentPatch => currentPatch%younger
     end do
 
   end subroutine CalculateSurfaceRateOfSpread
+  
+  !---------------------------------------------------------------------------------------
+  
+  subroutine CalculateFuelRateOfSpread(fuel, effective_windspeed, wind, ROS_front, ROS_back)
+    !
+    !  DESCRIPTION:
+    !  Calculates forward and backward surface rate of spread for a single fuel object 
+    !  using Rothermel (1972) equations
+    !
+    !  NOTE: this removes mineral content from fuel%non_trunk_loading in place, so 
+    !  any downstream use of non_trunk_loading on the same day (residence time, 
+    !  prescribed fire fuel check) sees the reduced value
+    !
+
+    use SFParamsMod,    only : SF_val_miner_total, SF_val_part_dens
+    use SFEquationsMod, only : OptimumPackingRatio, ReactionIntensity
+    use SFEquationsMod, only : HeatofPreignition, EffectiveHeatingNumber
+    use SFEquationsMod, only : WindFactor, PropagatingFlux
+    use SFEquationsMod, only : ForwardRateOfSpread, BackwardRateOfSpread
+    
+    ! ARGUMENTS:
+    type(fuel_type), intent(inout) :: fuel                ! fuel object
+    real(r8),        intent(in)    :: effective_windspeed ! effective wind speed (vegetation-adjusted) [m/min]
+    real(r8),        intent(in)    :: wind                ! wind speed [m/min]
+    real(r8),        intent(out)   :: ROS_front           ! forward rate of spread [m/min]
+    real(r8),        intent(out)   :: ROS_back            ! backward rate of spread [m/min]
+    
+    ! LOCALS:
+    real(r8) :: beta       ! packing ratio [unitless]
+    real(r8) :: beta_op    ! optimum packing ratio [unitless]
+    real(r8) :: beta_ratio ! relative packing ratio [unitless]
+    real(r8) :: i_r        ! reaction intensity [kJ/m2/min]
+    real(r8) :: xi         ! propagating flux ratio [unitless]
+    real(r8) :: eps        ! effective heating number [unitless]
+    real(r8) :: phi_wind   ! wind factor [unitless]
+    real(r8) :: q_ig       ! heat of pre-ignition [kJ/kg]
+    
+    ! fraction of fuel array volume occupied by fuel, i.e. compactness of fuel bed [unitless]
+    ! Rothermel 1972 Eq. 31
+    beta = fuel%bulk_density_notrunks/SF_val_part_dens
+    
+    ! optimum packing ratio [unitless]
+    beta_op = OptimumPackingRatio(fuel%SAV_notrunks)
+    
+    ! relative packing ratio [unitless]
+    if (beta_op < nearzero) then 
+      beta_ratio = 0.0_r8
+    else
+      beta_ratio = beta/beta_op
+    end if
+    
+    ! remove mineral content from fuel load per Thonicke 2010 
+    fuel%non_trunk_loading = fuel%non_trunk_loading*(1.0_r8 - SF_val_miner_total) 
+    
+    ! reaction intensity [kJ/m2/min]
+    i_r = ReactionIntensity(fuel%non_trunk_loading/0.45_r8, fuel%SAV_notrunks,           &
+      beta_ratio, fuel%average_moisture_notrunks, fuel%MEF_notrunks)
+
+    ! heat of preignition [kJ/kg] 
+    q_ig = HeatofPreignition(fuel%average_moisture_notrunks)
+
+    ! effective heating number [unitless]
+    eps = EffectiveHeatingNumber(fuel%SAV_notrunks)
+    
+    ! wind factor [unitless]
+    phi_wind = WindFactor(effective_windspeed, beta_ratio, fuel%SAV_notrunks)
+
+    ! propagating flux [unitless]       
+    xi = PropagatingFlux(beta, fuel%SAV_notrunks)
+    
+    ! forward rate of spread [m/min]
+    ROS_front = ForwardRateOfSpread(fuel%bulk_density_notrunks, eps, q_ig, i_r, xi,      &
+      phi_wind)
+
+    ! backwards rate of spread [m/min]
+    !  backward ROS wind not changed by vegetation - so use wind, not effective_windspeed
+    ROS_back = BackwardRateOfSpread(ROS_front, wind)
+  
+  end subroutine CalculateFuelRateOfSpread
   
   !---------------------------------------------------------------------------------------
   
@@ -356,22 +417,15 @@ contains
     !  wildfire happens 
     !
 
-    use SFEquationsMod,    only : FireIntensity
-    use SFParamsMod,       only : SF_val_fire_threshold
-    use SFParamsMod,       only : SF_val_rxfire_max_threshold, SF_val_rxfire_min_threshold
-    use SFParamsMod,       only : SF_val_rxfire_fuel_max, SF_val_rxfire_fuel_min 
-    use FatesRxFireMod,    only : is_prescribed_burn
+    use SFEquationsMod, only : FireIntensity
 
     ! ARGUMENTS:
     type(ed_site_type), intent(inout), target :: currentSite
     
     ! LOCALS:
-    type(fates_patch_type), pointer :: currentPatch                    ! patch object
-    real(r8)                        :: fuel_consumed(num_fuel_classes) ! fuel consumed [kgC/m2]
-    logical                         :: is_rxfire                       ! is it a prescribed fire?
-    logical                         :: rxfire_fuel_check               ! is fuel within thresholds for prescribed burn               
-    logical                         :: fi_check  ! is (potential) fire intensity high enough for fire to actually happen?
-    logical                         :: has_ignition                    ! is ignition greater than zero?
+    type(fates_patch_type), pointer :: currentPatch    ! patch object
+    logical                         :: rxfire_eligible ! is patch eligible for prescribed fire (burn window + fuel load)?
+    integer                         :: nonrx_fire      ! is there a wildfire? (patch%nonrx_fire is real) [itrue/ifalse]
     
     currentPatch => currentSite%oldest_patch 
     do while (associated(currentPatch))
@@ -380,12 +434,9 @@ contains
 
       if (currentPatch%nocomp_pft_label /= nocomp_bareground) then
 
-        call currentPatch%fuel%CalculateFuelBurnt(fuel_consumed)
-        call currentPatch%fuel%CalculateResidenceTime(currentPatch%tau_l)
-
-        ! calculate overall fuel consumed by spreading fire
-        ! ignore 1000-hr fuels (i.e. trunks)
-        currentPatch%TFC_ROS = sum(fuel_consumed) - fuel_consumed(fuel_classes%trunks())  
+        ! calculate fuel consumed by spreading fire and residence time
+        call CalculateFuelConsumed(currentPatch%fuel, currentPatch%TFC_ROS,              &
+          currentPatch%tau_l)
 
         ! initialize patch parameters to zero
         currentPatch%FI = 0.0_r8        ! either nonrx or rx FI
@@ -394,46 +445,30 @@ contains
         currentPatch%rx_FI = 0.0_r8
         currentPatch%nonrx_FI = 0.0_r8
 
-        has_ignition = currentSite%NF > 0.0_r8
-        
-        if (has_ignition .or. currentSite%fireWeather%rx_flag == itrue) then
+        if (currentSite%NF > 0.0_r8 .or. currentSite%fireWeather%rx_flag == itrue) then
           
           ! fire intensity [kW/m]
           currentPatch%FI = FireIntensity(currentPatch%TFC_ROS/0.45_r8, currentPatch%ROS_front/60.0_r8)
-          fi_check = currentPatch%FI > SF_val_fire_threshold
           
-          ! check if prescribed fire can occur based on fuel load
-          rxfire_fuel_check = currentPatch%fuel%non_trunk_loading > SF_val_rxfire_fuel_min .and. & 
-            currentPatch%fuel%non_trunk_loading < SF_val_rxfire_fuel_max
-
-          if (currentSite%fireWeather%rx_flag == itrue .and. rxfire_fuel_check) then
-            
-            ! record burnable area after fuel load check
+          ! determine fire type (wildfire, prescribed fire, or none)
+          call DetermineFireType(currentPatch%FI, currentPatch%fuel%non_trunk_loading,   &
+            currentSite%NF, currentSite%fireWeather%rx_flag, nonrx_fire,                 &
+            currentPatch%rx_fire, rxfire_eligible)
+          currentPatch%nonrx_fire = nonrx_fire
+          
+          ! record burnable area after fuel load check
+          if (rxfire_eligible) then
             currentSite%rxfire_area_fuel = currentSite%rxfire_area_fuel + currentPatch%area 
-              
-            ! determine fire type
-            ! prescribed fire and wildfire cannot happen on the same patch
-            is_rxfire = is_prescribed_burn(currentPatch%FI, currentSite%NF, &
-              SF_val_rxfire_min_threshold, SF_val_rxfire_max_threshold, SF_val_fire_threshold)
-
-            if (is_rxfire) then
-              currentSite%rxfire_area_fi = currentSite%rxfire_area_fi + currentPatch%area ! record burnable area after FI check
-              currentPatch%rx_fire = 1
-              
-            else if (has_ignition .and. fi_check) then  ! (potential) intensity is greater than kW/m energy threshold
-              currentPatch%nonrx_fire = 1
-            end if
-              
-          else if (has_ignition .and. fi_check)  then ! not a patch suitable for conducting prescribed fire or rxfire is not even turned on, but (potential) intensity is greater than kW/m energy threshold
-            currentPatch%nonrx_fire = 1
           end if
-
+          
           ! assign fire intensities and ignitions based on fire type
           if (currentPatch%nonrx_fire == itrue) then
             currentSite%NF_successful = currentSite%NF_successful + &
             currentSite%NF*currentSite%FDI*currentPatch%area/area
             currentPatch%nonrx_FI = currentPatch%FI
           else if (currentPatch%rx_fire == itrue) then
+            ! record burnable area after FI check
+            currentSite%rxfire_area_fi = currentSite%rxfire_area_fi + currentPatch%area
             currentPatch%rx_FI = currentPatch%FI
           end if
         end if
@@ -442,6 +477,89 @@ contains
     end do    
 
   end subroutine CalculateSurfaceFireIntensity
+  
+  !---------------------------------------------------------------------------------------
+  
+  subroutine CalculateFuelConsumed(fuel, TFC_ROS, tau_l)
+    !
+    !  DESCRIPTION:
+    !  Calculates fraction of each fuel class burnt, total fuel consumed by the 
+    !  spreading fire (excluding trunks), and fire residence time for a single fuel object
+    !
+    
+    ! ARGUMENTS:
+    type(fuel_type), intent(inout) :: fuel    ! fuel object
+    real(r8),        intent(out)   :: TFC_ROS ! total fuel consumed by spreading fire, no trunks [kgC/m2]
+    real(r8),        intent(out)   :: tau_l   ! duration of lethal bole heating [min]
+    
+    ! LOCALS:
+    real(r8) :: fuel_consumed(num_fuel_classes) ! fuel consumed [kgC/m2]
+    
+    call fuel%CalculateFuelBurnt(fuel_consumed)
+    call fuel%CalculateResidenceTime(tau_l)
+
+    ! calculate overall fuel consumed by spreading fire
+    ! ignore 1000-hr fuels (i.e. trunks)
+    TFC_ROS = sum(fuel_consumed) - fuel_consumed(fuel_classes%trunks())  
+  
+  end subroutine CalculateFuelConsumed
+  
+  !---------------------------------------------------------------------------------------
+  
+  subroutine DetermineFireType(FI, non_trunk_loading, NF, rx_flag, nonrx_fire, rx_fire,  &
+      rxfire_eligible)
+    !
+    !  DESCRIPTION:
+    !  Determines whether a wildfire, a prescribed fire, or no fire occurs, given 
+    !  (potential) fire intensity, fuel load, ignitions, and the prescribed fire burn window
+    !
+    !  Prescribed fire and wildfire cannot happen on the same patch
+    !
+    
+    use SFParamsMod,    only : SF_val_fire_threshold
+    use SFParamsMod,    only : SF_val_rxfire_max_threshold, SF_val_rxfire_min_threshold
+    use SFParamsMod,    only : SF_val_rxfire_fuel_max, SF_val_rxfire_fuel_min 
+    use FatesRxFireMod, only : is_prescribed_burn
+    
+    ! ARGUMENTS:
+    real(r8), intent(in)  :: FI                ! (potential) fire intensity [kW/m]
+    real(r8), intent(in)  :: non_trunk_loading ! non-trunk fuel loading [kgC/m2]
+    real(r8), intent(in)  :: NF                ! ignitions [count/km2/day]
+    integer,  intent(in)  :: rx_flag           ! is it within the prescribed fire burn window? [itrue/ifalse]
+    integer,  intent(out) :: nonrx_fire        ! does a wildfire occur? [itrue/ifalse]
+    integer,  intent(out) :: rx_fire           ! does a prescribed fire occur? [itrue/ifalse]
+    logical,  intent(out) :: rxfire_eligible   ! within burn window and fuel load thresholds for prescribed fire?
+    
+    ! LOCALS:
+    logical :: has_ignition ! is ignition greater than zero?
+    logical :: fi_check     ! is (potential) fire intensity high enough for fire to actually happen?
+    
+    nonrx_fire = ifalse
+    rx_fire = ifalse
+    
+    has_ignition = NF > 0.0_r8
+    fi_check = FI > SF_val_fire_threshold
+    
+    ! check if prescribed fire can occur based on burn window and fuel load
+    rxfire_eligible = rx_flag == itrue .and.                                             &
+      non_trunk_loading > SF_val_rxfire_fuel_min .and.                                   &
+      non_trunk_loading < SF_val_rxfire_fuel_max
+
+    if (rxfire_eligible) then
+      if (is_prescribed_burn(FI, NF, SF_val_rxfire_min_threshold,                        &
+        SF_val_rxfire_max_threshold, SF_val_fire_threshold)) then
+        rx_fire = itrue
+      else if (has_ignition .and. fi_check) then
+        ! (potential) intensity is greater than kW/m energy threshold
+        nonrx_fire = itrue
+      end if
+    else if (has_ignition .and. fi_check) then
+      ! not a patch suitable for conducting prescribed fire or rxfire is not even 
+      ! turned on, but (potential) intensity is greater than kW/m energy threshold
+      nonrx_fire = itrue
+    end if
+  
+  end subroutine DetermineFireType
    
   !---------------------------------------------------------------------------------------
   
@@ -450,22 +568,12 @@ contains
     !  DESCRIPTION:
     !  Calculates area burnt for each patch of a site
     !
-    use FatesConstantsMod, only : m2_per_km2
-    use SFEquationsMod,    only : FireDuration, LengthToBreadth
-    use SFEquationsMod,    only : AreaBurnt, FireSize
 
     ! ARGUMENTS:
     type(ed_site_type), intent(inout), target :: currentSite
     
     ! LOCALS:
-    type(fates_patch_type), pointer :: currentPatch                    ! patch object
-    real(r8)                        :: tree_fraction_patch             ! treed fraction on patch [0-1]
-    real(r8)                        :: length_to_breadth               ! length to breadth ratio of fire ellipse (unitless)
-    real(r8)                        :: fire_size                       ! size of fire [m2]
-    real(r8)                        :: area_burnt                      ! area burnt [m2/km2]
-    
-    ! CONSTANTS:
-    real(r8), parameter :: max_frac_burnt = 0.99_r8 ! maximum fraction burnt on patch
+    type(fates_patch_type), pointer :: currentPatch ! patch object
     
     currentPatch => currentSite%oldest_patch 
     do while (associated(currentPatch))
@@ -477,31 +585,65 @@ contains
         currentPatch%nonrx_frac_burnt = 0.0_r8
 
         if (currentPatch%nonrx_fire == 1) then
-
-          ! fire duration [min]
-          currentPatch%FD = FireDuration(currentSite%FDI)
-          
-          ! length-to-breadth ratio of fire ellipse [unitless]
-          tree_fraction_patch  = currentPatch%total_tree_area/currentPatch%area
-          length_to_breadth = LengthToBreadth(currentSite%fireWeather%effective_windspeed, tree_fraction_patch)
-
-          ! fire size [m2]
-          fire_size = FireSize(length_to_breadth, currentPatch%ROS_back, &
-              currentPatch%ROS_front, currentPatch%FD)
-
-          ! area burnt [m2/km2]
-          area_burnt = AreaBurnt(fire_size, currentSite%NF, currentSite%FDI)
-          
-          ! convert to area burned per area patch per day
-          ! i.e., fraction of the patch burned on that day
-          currentPatch%nonrx_frac_burnt = min(max_frac_burnt, area_burnt/m2_per_km2)
-          
+          call CalculateNonRxFracBurnt(currentSite%FDI, currentSite%NF,                  &
+            currentSite%fireWeather%effective_windspeed,                                 &
+            currentPatch%total_tree_area/currentPatch%area, currentPatch%ROS_front,      &
+            currentPatch%ROS_back, currentPatch%FD, currentPatch%nonrx_frac_burnt)
         end if
       end if
       currentPatch => currentPatch%younger
     end do    
 
   end subroutine CalculateAreaBurnt
+  
+  !---------------------------------------------------------------------------------------
+  
+  subroutine CalculateNonRxFracBurnt(FDI, NF, effective_windspeed, tree_fraction,        &
+      ROS_front, ROS_back, FD, frac_burnt)
+    !
+    !  DESCRIPTION:
+    !  Calculates fire duration and fraction of area burnt per day by wildfire
+    !
+    
+    use FatesConstantsMod, only : m2_per_km2
+    use SFEquationsMod,    only : FireDuration, LengthToBreadth
+    use SFEquationsMod,    only : AreaBurnt, FireSize
+    
+    ! ARGUMENTS:
+    real(r8), intent(in)  :: FDI                 ! fire danger index [0-1]
+    real(r8), intent(in)  :: NF                  ! ignitions [count/km2/day]
+    real(r8), intent(in)  :: effective_windspeed ! effective wind speed [m/min]
+    real(r8), intent(in)  :: tree_fraction       ! treed fraction of area [0-1]
+    real(r8), intent(in)  :: ROS_front           ! forward rate of spread [m/min]
+    real(r8), intent(in)  :: ROS_back            ! backward rate of spread [m/min]
+    real(r8), intent(out) :: FD                  ! fire duration [min]
+    real(r8), intent(out) :: frac_burnt          ! fraction of area burnt [0-1/day]
+    
+    ! LOCALS:
+    real(r8) :: length_to_breadth ! length to breadth ratio of fire ellipse (unitless)
+    real(r8) :: fire_size         ! size of fire [m2]
+    real(r8) :: area_burnt        ! area burnt [m2/km2]
+    
+    ! CONSTANTS:
+    real(r8), parameter :: max_frac_burnt = 0.99_r8 ! maximum fraction burnt
+    
+    ! fire duration [min]
+    FD = FireDuration(FDI)
+    
+    ! length-to-breadth ratio of fire ellipse [unitless]
+    length_to_breadth = LengthToBreadth(effective_windspeed, tree_fraction)
+
+    ! fire size [m2]
+    fire_size = FireSize(length_to_breadth, ROS_back, ROS_front, FD)
+
+    ! area burnt [m2/km2]
+    area_burnt = AreaBurnt(fire_size, NF, FDI)
+    
+    ! convert to area burned per area per day
+    ! i.e., fraction of the area burned on that day
+    frac_burnt = min(max_frac_burnt, area_burnt/m2_per_km2)
+  
+  end subroutine CalculateNonRxFracBurnt
    
   !---------------------------------------------------------------------------------------
 

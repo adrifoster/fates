@@ -11,7 +11,7 @@
     "fates_hydr_organs": 4,
     "fates_landuseclass": 5,
     "fates_leafage_class": 1,
-    "fates_litterclass": 6,
+    "fates_litterclass": 7,
     "fates_pft": 14,
     "fates_plant_organs": 4
   },
@@ -98,7 +98,7 @@
       "dims": ["fates_litterclass"],
       "long_name": "Name of the litter classes, for variables associated with dimension fates_litterclass",
       "units": "unitless - string",
-      "data": ["twig", "small branch", "large branch", "trunk", "dead leaves", "live grass"]
+      "data": ["twig", "small branch", "large branch", "trunk", "dead leaves", "live grass", "moss"]
     },
     "fates_alloc_organ_priority": {
       "dtype": "integer",
@@ -1596,63 +1596,64 @@
       "dims": ["fates_litterclass"],
       "long_name": "fuel bulk density",
       "units": "kg Biomass/m3",
-      "data": [15.4, 16.8, 19.6, 999.0, 4.0, 4.0]
+      "data": [15.4, 16.8, 19.6, 999.0, 4.0, 4.0, 20.0]
     },
     "fates_fire_low_moisture_Coeff": {
       "dtype": "float",
       "dims": ["fates_litterclass"],
       "long_name": "spitfire parameter, equation B1 Thonicke et al 2010",
       "units": "NA",
-      "data": [1.12, 1.09, 0.98, 0.8, 1.15, 1.15]
+      "data": [-1.32, -0.83, -0.17, 0.06, -1.36, -1.72, -1.72]
     },
     "fates_fire_low_moisture_Slope": {
       "dtype": "float",
       "dims": ["fates_litterclass"],
       "long_name": "spitfire parameter, equation B1 Thonicke et al 2010",
       "units": "NA",
-      "data": [0.62, 0.72, 0.85, 0.8, 0.62, 0.62]
+      "data": [0.41, -0.22, -0.82, -0.87, 0.54, 0.57, 0.57]
     },
     "fates_fire_mid_moisture": {
       "dtype": "float",
       "dims": ["fates_litterclass"],
       "long_name": "spitfire litter moisture threshold to be considered medium dry",
       "units": "NA",
-      "data": [0.72, 0.51, 0.38, 1.0, 0.8, 0.8]
+      "data": [0.72, 0.51, 0.38, 1.0, 0.8, 0.8, 0.8]
     },
     "fates_fire_mid_moisture_Coeff": {
       "dtype": "float",
       "dims": ["fates_litterclass"],
       "long_name": "spitfire parameter, equation B1 Thonicke et al 2010",
       "units": "NA",
-      "data": [2.35, 1.47, 1.06, 0.8, 3.2, 3.2]
+      "data": [0.96, 1.02, 0.98, 0.55, 0.95, 0.98, 0.98]
+    
     },
     "fates_fire_mid_moisture_Slope": {
       "dtype": "float",
       "dims": ["fates_litterclass"],
       "long_name": "spitfire parameter, equation B1 Thonicke et al 2010",
       "units": "NA",
-      "data": [2.35, 1.47, 1.06, 0.8, 3.2, 3.2]
+      "data": [2.35, 1.47, 1.06, 0.8, 3.2, 3.2, 3.2]
     },
     "fates_fire_min_moisture": {
       "dtype": "float",
       "dims": ["fates_litterclass"],
       "long_name": "spitfire litter moisture threshold to be considered very dry",
       "units": "NA",
-      "data": [0.18, 0.12, 0.0, 0.0, 0.24, 0.24]
+      "data": [0.18, 0.12, 0.0, 0.0, 0.24, 0.24, 0.45]
     },
     "fates_fire_SAV": {
       "dtype": "float",
       "dims": ["fates_litterclass"],
       "long_name": "fuel surface area to volume ratio",
       "units": "cm-1",
-      "data": [13.0, 3.58, 0.98, 0.2, 66.0, 66.0]
+      "data": [13.0, 3.58, 0.98, 0.2, 66.0, 66.0, 150.0]
     },
     "fates_frag_maxdecomp": {
       "dtype": "float",
       "dims": ["fates_litterclass"],
       "long_name": "maximum rate of litter and CWD transfer from non-decomposing class into decomposing class",
       "units": "yr-1",
-      "data": [0.52, 0.383, 0.383, 0.19, 1.0, 999.0]
+      "data": [0.52, 0.383, 0.383, 0.19, 1.0, 999.0, 1.0]
     },
     "fates_frag_cwd_frac": {
       "dtype": "float",
