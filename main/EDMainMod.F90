@@ -124,6 +124,7 @@ module EDMainMod
   ! !PUBLIC MEMBER FUNCTIONS:
   public  :: ed_ecosystem_dynamics
   public  :: ed_update_site
+  public  :: UpdateMossWetness
     
   !
   ! !PRIVATE MEMBER FUNCTIONS:
@@ -210,31 +211,6 @@ contains
       else
         call satellite_phenology(currentSite, bc_in )
       end if ! SP phenology
-    end if
-
-
-    ! Diagnose the moss wetness proxy. This deliberately does not follow the SPITFIRE
-    ! convention, where grass's equivalent quantities (livegrass via UpdateLiveNonwoody, fuel
-    ! moisture via UpdateFuelMoisture) are computed inside UpdateFuelCharacteristics, and
-    ! therefore run only when SPITFIRE is active (hlm_spitfire_mode > hlm_sf_nofire_def). The
-    ! moss proxy is meant to be consumed both by the fire model's fuel moisture calculation and
-    ! by moss physiology in the sub-daily photosynthesis step. Because the latter runs even when
-    ! fire is off and in satellite-phenology (SP) mode, the proxy cannot be updated inside the
-    ! fire path; it must instead be updated here, outside the ST3/SP gate and ahead of
-    ! DailyFireModel, regardless of whether fire is active. This is deliberately the *only*
-    ! writer: a bc_in field's contents can depend on which host routine last wrote it --
-    ! h2o_liqvol_sl is the case in point, holding total soil water at this point in the daily
-    ! sequence but liquid-only water during the sub-daily canopy flux steps -- so a second,
-    ! sub-daily writer of this proxy would silently change what it means.
-    if (hlm_use_moss == itrue) then
-       currentPatch => currentSite%oldest_patch
-       do while(associated(currentPatch))
-          if (currentPatch%nocomp_pft_label /= nocomp_bareground) then
-             call currentPatch%UpdateMossFwet(bc_in%fwet_veg_pa(currentPatch%patchno), &
-                  bc_in%h2o_liqvol_sl(1), bc_in%watsat_sl(1))
-          end if
-          currentPatch => currentPatch%younger
-       end do
     end if
 
     if (hlm_use_ed_st3.eq.ifalse.and.hlm_use_sp.eq.ifalse) then   ! Bypass if ST3
@@ -1220,5 +1196,50 @@ contains
     enddo
 
  end subroutine bypass_dynamics
+
+  !-------------------------------------------------------------------------------!
+
+  subroutine UpdateMossWetness(currentSite, bc_in)
+    ! !DESCRIPTION:
+    ! Diagnose the moss wetness proxies. This is deliberately the *only* writer, and it runs every timestep. It is called from an HLM that has filled every site (including ones without exposed vegetation) with real values. It runs before photosynthesis and fire, both of which need it.
+    !
+    ! !USES:
+    use EDCanopyStructureMod, only : calc_areaindex_unfloored
+    !
+    ! !ARGUMENTS
+    type(ed_site_type), intent(inout), target  :: currentSite
+    type(bc_in_type)        , intent(in)             :: bc_in
+    !
+    ! !LOCALS
+    type(fates_patch_type), pointer :: currentPatch
+    real(r8) :: exposed_vai, total_vai  ! exposed and total vegetative area index (LAI+SAI) [m2 m-2]
+
+    if (hlm_use_moss == ifalse) then
+       return
+    end if
+
+    currentPatch => currentSite%oldest_patch
+    do while(associated(currentPatch))
+       if (currentPatch%nocomp_pft_label == nocomp_bareground) then
+          currentPatch => currentPatch%younger
+          cycle
+       end if
+       exposed_vai = calc_areaindex_unfloored(currentPatch,'elai') + &
+            calc_areaindex_unfloored(currentPatch,'esai')
+       total_vai = calc_areaindex_unfloored(currentPatch,'tlai') + &
+            calc_areaindex_unfloored(currentPatch,'tsai')
+       call currentPatch%UpdateMossFwetLiq( &
+            bc_in%liqcan_pa(currentPatch%patchno), bc_in%liqcanmx_pa(currentPatch%patchno), &
+            exposed_vai, &
+            bc_in%h2o_liqvol_sl(1), bc_in%watsat_sl(1))
+       call currentPatch%UpdateMossFwetTot( &
+            bc_in%liqcan_pa(currentPatch%patchno), bc_in%liqcanmx_pa(currentPatch%patchno), &
+            bc_in%snocan_pa(currentPatch%patchno), bc_in%snocanmx_pa(currentPatch%patchno), &
+            exposed_vai, total_vai, &
+            bc_in%h2o_totvol_sl(1), bc_in%watsat_sl(1))
+       currentPatch => currentPatch%younger
+    end do
+
+  end subroutine UpdateMossWetness
 
 end module EDMainMod

@@ -483,9 +483,13 @@ module FatesHistoryInterfaceMod
   integer :: ih_sum_fuel_si
   integer :: ih_livemoss_fuel_si
   integer :: ih_moss_fines_si
-  integer :: ih_moss_fwet_si
-  integer :: ih_moss_fwet_soil_si
-  integer :: ih_moss_fwet_canopy_si
+  integer :: ih_moss_fwet_liq_si
+  integer :: ih_moss_fwet_tot_si
+  integer :: ih_moss_fwet_soil_liq_si
+  integer :: ih_moss_fwet_soil_tot_si
+  integer :: ih_moss_fwet_canopy_tot_si
+  integer :: ih_moss_fwet_canopy_liq_si
+  integer :: ih_snow_buried_area_si
   integer :: ih_moss_wetness_scaler_si
   integer :: ih_moss_height_si
   integer :: ih_rx_burn_window_si
@@ -2782,18 +2786,6 @@ contains
             if (hlm_use_moss == itrue) then
                this%hvars(ih_livemoss_fuel_si)%r81d(io_si) = this%hvars(ih_livemoss_fuel_si)%r81d(io_si) + &
                     cpatch%livemoss * cpatch%area * AREA_INV
-
-               ! Area-weighted like every other patch-level diagnostic in this loop, so
-               ! bareground patch area -- where the proxy is not diagnosed and stays 0 --
-               ! dilutes the site mean.
-               this%hvars(ih_moss_fwet_si)%r81d(io_si) = this%hvars(ih_moss_fwet_si)%r81d(io_si) + &
-                    cpatch%fwet_moss * cpatch%area * AREA_INV
-               this%hvars(ih_moss_fwet_soil_si)%r81d(io_si) = this%hvars(ih_moss_fwet_soil_si)%r81d(io_si) + &
-                    cpatch%fwet_moss_soil * cpatch%area * AREA_INV
-               this%hvars(ih_moss_fwet_canopy_si)%r81d(io_si) = this%hvars(ih_moss_fwet_canopy_si)%r81d(io_si) + &
-                    cpatch%fwet_moss_canopy * cpatch%area * AREA_INV
-               this%hvars(ih_moss_wetness_scaler_si)%r81d(io_si) = this%hvars(ih_moss_wetness_scaler_si)%r81d(io_si) + &
-                    cpatch%moss_wetness_scaler * cpatch%area * AREA_INV
             end if
 
             hio_nonrx_intensity_fracarea_product_si(io_si) = hio_nonrx_intensity_fracarea_product_si(io_si) + &
@@ -5312,6 +5304,7 @@ contains
      ! FATES_GPP is updated here, but not FATES_GPP_AP.
      ! ---------------------------------------------------------------------------------
 
+    use EDCanopyStructureMod, only : calc_areaindex_unfloored
     !
     ! Arguments
     class(fates_history_interface_type)                 :: this
@@ -5332,6 +5325,7 @@ contains
     real(r8) :: n_perm2             ! number of plants per square meter
     real(r8) :: sum_area_rad        ! sum of patch canopy areas
     real(r8),allocatable :: age_area_rad(:)
+    real(r8) :: exposed_vai, total_vai  ! exposed and total vegetative area index (LAI+SAI) [m2 m-2]
 
     type(fates_patch_type),pointer  :: cpatch
     type(fates_cohort_type),pointer :: ccohort
@@ -5400,6 +5394,39 @@ contains
             end if
             cpatch => cpatch%younger
          end do
+
+         if (hlm_use_moss == itrue) then
+            cpatch => sites(s)%oldest_patch
+            do while(associated(cpatch))
+               ! Area-weighted so bareground patch area -- where the proxy is not diagnosed and stays 0 -- dilutes the site mean.
+               this%hvars(ih_moss_fwet_liq_si)%r81d(io_si) = this%hvars(ih_moss_fwet_liq_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_liq * cpatch%area * AREA_INV
+               this%hvars(ih_moss_fwet_tot_si)%r81d(io_si) = this%hvars(ih_moss_fwet_tot_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_tot * cpatch%area * AREA_INV
+               this%hvars(ih_moss_fwet_soil_liq_si)%r81d(io_si) = this%hvars(ih_moss_fwet_soil_liq_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_soil_liq * cpatch%area * AREA_INV
+               this%hvars(ih_moss_fwet_soil_tot_si)%r81d(io_si) = this%hvars(ih_moss_fwet_soil_tot_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_soil_tot * cpatch%area * AREA_INV
+               this%hvars(ih_moss_fwet_canopy_tot_si)%r81d(io_si) = this%hvars(ih_moss_fwet_canopy_tot_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_canopy_tot * cpatch%area * AREA_INV
+               this%hvars(ih_moss_fwet_canopy_liq_si)%r81d(io_si) = this%hvars(ih_moss_fwet_canopy_liq_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_canopy_liq * cpatch%area * AREA_INV
+               this%hvars(ih_moss_wetness_scaler_si)%r81d(io_si) = this%hvars(ih_moss_wetness_scaler_si)%r81d(io_si) + &
+                    cpatch%MossWetnessScaler() * cpatch%area * AREA_INV
+               ! Snow-buried criterion; must match the one UpdateMossWetness passes to UpdateMossFwetLiq/UpdateMossFwetTot.
+               if (cpatch%nocomp_pft_label /= nocomp_bareground) then
+                  exposed_vai = calc_areaindex_unfloored(cpatch,'elai') + &
+                       calc_areaindex_unfloored(cpatch,'esai')
+                  total_vai = calc_areaindex_unfloored(cpatch,'tlai') + &
+                       calc_areaindex_unfloored(cpatch,'tsai')
+                  if (exposed_vai <= 0._r8 .and. total_vai > 0._r8) then
+                     this%hvars(ih_snow_buried_area_si)%r81d(io_si) = this%hvars(ih_snow_buried_area_si)%r81d(io_si) + &
+                          cpatch%area * AREA_INV
+                  end if
+               end if
+               cpatch => cpatch%younger
+            end do
+         end if
 
          sum_area_rad = sum(age_area_rad(:))
 
@@ -6958,45 +6985,11 @@ contains
             index = ih_moss_fines_si)
 
        ! TODO: Before merge, change these to default 'inactive'
-       call this%set_history_var(vname='FATES_MOSS_FWET', units='1',       &
-            long='moss wetness proxy, the wetter of top soil layer saturation and canopy wetted fraction', &
-            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
-            upfreq=group_dyna_simple, ivar=ivar, initialize=initialize_variables,               &
-            index = ih_moss_fwet_si)
-
-       ! TODO: Before merge, change these to default 'inactive'
-       call this%set_history_var(vname='FATES_MOSS_FWET_SOIL', units='1',       &
-            long='top soil layer saturation ingredient of the moss wetness proxy', &
-            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
-            upfreq=group_dyna_simple, ivar=ivar, initialize=initialize_variables,               &
-            index = ih_moss_fwet_soil_si)
-
-       ! TODO: Before merge, change these to default 'inactive'
-       call this%set_history_var(vname='FATES_MOSS_FWET_CANOPY', units='1',       &
-            long='canopy wetted fraction ingredient of the moss wetness proxy', &
-            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
-            upfreq=group_dyna_simple, ivar=ivar, initialize=initialize_variables,               &
-            index = ih_moss_fwet_canopy_si)
-
-       ! TODO: Before merge, change these to default 'inactive'
        call this%set_history_var(vname='FATES_MOSS_HEIGHT', units='m',       &
             long='moss height (crown-area weighted mean over moss cohorts)', &
             use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
             upfreq=group_dyna_simple, ivar=ivar, initialize=initialize_variables,               &
             index = ih_moss_height_si)
-
-       ! TODO: Before merge, change these to default 'inactive'
-       ! The long name names all three consumers of the wetness proxy on purpose. The same
-       ! fwet_moss drives moss photosynthesis, moss respiration and moss fuel moisture, and
-       ! nothing else in the history file would tell a reader that THIS scaler governs the
-       ! first two but not the third -- fuel moisture applies its own intercept/slope map.
-       call this%set_history_var(vname='FATES_MOSS_WETNESS_SCALER', units='1',       &
-            long='moss wetness scaler applied to photosynthetic capacity, and to leaf '// &
-                 'maintenance respiration unless hlm_moss_scale_resp_by_fwet is false; '// &
-                 'not applied to moss fuel moisture, which uses its own map', &
-            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
-            upfreq=group_dyna_simple, ivar=ivar, initialize=initialize_variables,               &
-            index = ih_moss_wetness_scaler_si)
 
        ! Litter Variables
 
@@ -9396,6 +9389,72 @@ contains
 
 
     if_hifrq0: if(hlm_hist_level_hifrq>0) then
+
+       ! Moss
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_LIQ', units='1',       &
+            long='moss wetness proxy from liquid water: the wetter of top soil layer liquid saturation and '// &
+                 'canopy liquid water as fraction of capacity; drives moss photosynthetic capacity and respiration', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_liq_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_TOT', units='1',       &
+            long='moss wetness proxy from total (liquid plus ice/snow) water: the wetter of top soil layer total '// &
+                 'saturation and canopy water as fraction of capacity; drives moss CO2 water film and fuel moisture', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_tot_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_SOIL_LIQ', units='1',       &
+            long='top soil layer liquid-water saturation ingredient of the liquid moss wetness proxy', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_soil_liq_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_SOIL_TOT', units='1',       &
+            long='top soil layer total-water (liquid plus ice) saturation ingredient of the total moss wetness proxy', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_soil_tot_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_CANOPY_TOT', units='1',       &
+            long='canopy total (snow+liquid) water as fraction of capacity; ingredient of the total moss wetness proxy', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_canopy_tot_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_CANOPY_LIQ', units='1',       &
+            long='canopy liquid water as fraction of capacity; ingredient of the liquid moss wetness proxy', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_canopy_liq_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_SNOW_BURIED_AREA', units='m2 m-2',       &
+            long='area fraction of non-bareground patches whose vegetation is entirely snow-buried (no exposed leaf or stem area, some leaf or stem area)', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_snow_buried_area_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       ! The long name says which consumers the scaler governs and which it does not, on
+       ! purpose. The scaler follows the liquid proxy fwet_moss_liq and governs moss
+       ! photosynthetic capacity and respiration, but not the moss CO2 water film or moss
+       ! fuel moisture, and nothing else in the history file would tell a reader that.
+       call this%set_history_var(vname='FATES_MOSS_WETNESS_SCALER', units='1',       &
+            long='moss wetness scaler from the liquid-water proxy, applied to photosynthetic capacity and, '// &
+                 'unless hlm_moss_scale_resp_by_fwet is false, leaf maintenance respiration; '// &
+                 'not to CO2 film or fuel moisture', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_wetness_scaler_si)
 
        ! Canopy Resistance
 

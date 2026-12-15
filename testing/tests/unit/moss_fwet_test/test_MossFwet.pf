@@ -1,22 +1,26 @@
 module test_MossFwet
   !
   ! DESCRIPTION:
-  !   Tests the moss wetness proxy diagnosed by fates_patch_type::UpdateMossFwet, the
-  !   moss wetness scaler that UpdateMossWetnessScaler derives from it, and the moss CO2
-  !   water-film factor MossCO2FilmFactor that consumes it.
+  !   Tests the two moss wetness proxies, the liquid one diagnosed by
+  !   fates_patch_type::UpdateMossFwetLiq and the total-water one diagnosed by
+  !   fates_patch_type::UpdateMossFwetTot; the moss wetness scaler that
+  !   MossWetnessScaler derives from the liquid proxy; and the moss CO2 water-film
+  !   factor MossCO2FilmFactor that consumes the total proxy.
   !
   use FatesConstantsMod,      only : r8 => fates_r8
+  use FatesConstantsMod,      only : nearzero
   use FatesPatchMod,          only : fates_patch_type
   use FatesInterfaceTypesMod, only : hlm_moss_vcmax_fwet_thresh
   use LeafBiophysicsMod,      only : MossCO2FilmFactor
   use LeafBiophysicsMod,      only : lb_params
+  use FatesUnitTestUtils,     only : endrun_msg
   use funit
 
   implicit none
 
   @TestCase
   type, extends(TestCase) :: TestMossFwet
-     type(fates_patch_type) :: patch ! patch carrying the four moss wetness members
+     type(fates_patch_type) :: patch ! patch carrying the six moss wetness members
    contains
      procedure :: setUp
   end type TestMossFwet
@@ -31,22 +35,24 @@ module test_MossFwet
   ! distance to the answer a dropped inner clamp would give.
   real(r8), parameter :: tol_film_inner = 1.0e-24_r8
 
-  ! Markers seeded into the four patch members by setUp. They are distinct from each
+  ! Markers seeded into the six patch members by setUp. They are distinct from each
   ! other, so a value written into the wrong member is visible, and negative, so no
   ! marker can be mistaken for an expected result: every expected result below lies in
   ! [0,1]. Uninitialized-variable checking is off in this build, so an unseeded member
   ! would read as whatever the stack held and the seeding is not optional.
-  real(r8), parameter :: marker_fwet = -1.0_r8   ! seed for fwet_moss
-  real(r8), parameter :: marker_soil = -2.0_r8   ! seed for fwet_moss_soil
-  real(r8), parameter :: marker_canopy = -3.0_r8 ! seed for fwet_moss_canopy
-  real(r8), parameter :: marker_scaler = -4.0_r8 ! seed for moss_wetness_scaler
+  real(r8), parameter :: marker_fwet_liq = -1.0_r8      ! seed for fwet_moss_liq
+  real(r8), parameter :: marker_fwet_tot = -3.0_r8      ! seed for fwet_moss_tot
+  real(r8), parameter :: marker_soil_liq = -5.0_r8      ! seed for fwet_moss_soil_liq
+  real(r8), parameter :: marker_soil_tot = -7.0_r8      ! seed for fwet_moss_soil_tot
+  real(r8), parameter :: marker_canopy_tot = -9.0_r8        ! seed for fwet_moss_canopy_tot
+  real(r8), parameter :: marker_canopy_liq = -11.0_r8       ! seed for fwet_moss_canopy_liq
 
   ! Host scalars the tests run at, deliberately not the namelist defaults so that the
   ! tests do not depend on values the host may retune; those defaults are 0.6 for
   ! hlm_moss_vcmax_fwet_thresh and 1.0e-6 for lb_params%moss_co2_film_min. The two
   ! wetness thresholds differ from each other on purpose: replacing
   ! hlm_moss_vcmax_fwet_thresh in the source with either literal then fails somewhere.
-  real(r8), parameter :: test_vcmax_thresh = 0.5_r8         ! hlm_moss_vcmax_fwet_thresh for the UpdateMossFwet cases
+  real(r8), parameter :: test_vcmax_thresh = 0.5_r8         ! hlm_moss_vcmax_fwet_thresh for the UpdateMossFwetLiq/Tot cases
   real(r8), parameter :: test_vcmax_thresh_scaler = 0.25_r8 ! hlm_moss_vcmax_fwet_thresh for the scaler cases
   real(r8), parameter :: test_co2_film_min = 4.0e-6_r8      ! lb_params%moss_co2_film_min for the film cases
 
@@ -56,19 +62,21 @@ module test_MossFwet
   real(r8), parameter :: test_co2_film_min_tiny = 1.0e-15_r8 ! lb_params%moss_co2_film_min for the inner-clamp case
 
   ! Porosity the host passes for a column it has no soil data for. wrap_btran, in
-  ! src/utils/clmfates_interfaceMod.F90, writes this into watsat_sl and h2o_liqvol_sl
-  ! alike for columns outside the exposed-vegetation filter.
+  ! src/utils/clmfates_interfaceMod.F90, writes this into watsat_sl and into the soil
+  ! water fields alike for columns outside the exposed-vegetation filter.
   real(r8), parameter :: watsat_sentinel = -999.0_r8
 
-  ! Two porosities that bracket FatesConstantsMod's nearzero tightly and deliberately, a
-  ! quarter of it below and twice it above, so that the guard has a case it must reject
-  ! and a case it must admit within a factor of eight of each other. That is what pins the
-  ! threshold's position: a bracket loose in either direction leaves it free to move by
-  ! orders of magnitude with every test still passing. Both are fixed here rather than
-  ! derived from nearzero on purpose, because a derived value would follow the constant
-  ! wherever it moved, which is the opposite of pinning it.
-  real(r8), parameter :: watsat_below_nearzero = 2.5e-31_r8 ! porosity the guard must reject [m3/m3]
-  real(r8), parameter :: watsat_above_nearzero = 2.0e-30_r8 ! porosity the guard must admit [m3/m3]
+  ! Two porosities that bracket FatesConstantsMod's nearzero tightly, a quarter of it
+  ! below and twice it above, so that the porosity check in MossSoilSaturation (which
+  ! zeroes the soil ingredient unless watsat_top > nearzero) has a case it must reject and
+  ! a case it must admit within a factor of eight of each other. That is what pins the
+  ! check's position relative to nearzero: a bracket loose in either direction leaves it
+  ! free to move by orders of magnitude with every test still passing. Both are derived
+  ! from nearzero because these cases test the check relative to nearzero, not the value
+  ! of nearzero: if that constant is retuned, the bracket follows it and the check is
+  ! still pinned to it.
+  real(r8), parameter :: watsat_below_nearzero = 0.25_r8*nearzero ! porosity the check must reject [m3/m3]
+  real(r8), parameter :: watsat_above_nearzero = 2.0_r8*nearzero  ! porosity the check must admit [m3/m3]
 
   contains
 
@@ -80,358 +88,1103 @@ module test_MossFwet
       hlm_moss_vcmax_fwet_thresh = test_vcmax_thresh
       lb_params%moss_co2_film_min = test_co2_film_min
 
-      this%patch%fwet_moss = marker_fwet
-      this%patch%fwet_moss_soil = marker_soil
-      this%patch%fwet_moss_canopy = marker_canopy
-      this%patch%moss_wetness_scaler = marker_scaler
+      this%patch%fwet_moss_liq = marker_fwet_liq
+      this%patch%fwet_moss_tot = marker_fwet_tot
+      this%patch%fwet_moss_soil_liq = marker_soil_liq
+      this%patch%fwet_moss_soil_tot = marker_soil_tot
+      this%patch%fwet_moss_canopy_tot = marker_canopy_tot
+      this%patch%fwet_moss_canopy_liq = marker_canopy_liq
 
     end subroutine setUp
 
+    ! ======================================================================================
+    ! UpdateMossFwetLiq: the liquid proxy and its two ingredients
+    ! ======================================================================================
+
     @Test
-    subroutine UpdateMossFwet_SoilWetterThanCanopy_ProxyTakesSoil(this)
-      ! UpdateMossFwet must take the proxy from the soil ingredient when the top soil
-      ! layer is wetter than the canopy.
+    subroutine UpdateMossFwetLiq_SoilWetterThanCanopy_ProxyTakesSoil(this)
+      ! UpdateMossFwetLiq must take the liquid proxy from the soil ingredient when the top
+      ! soil layer is wetter than the canopy.
       !
-      ! The twin of UpdateMossFwet_CanopyWetterThanSoil_ProxyTakesCanopy, which differs
+      ! The twin of UpdateMossFwetLiq_CanopyWetterThanSoil_ProxyTakesCanopy, which differs
       ! only in which of the two ingredients is the larger. Between them they pin that
       ! the proxy is the wetter of the pair rather than either one of them, or the drier.
       ! The soil ingredient here is the ratio of water to porosity, away from both clamps.
+      ! UpdateMossFwetTot_SoilWetterThanCanopy_ProxyTakesSoil is the same case for the
+      ! total proxy.
       class(TestMossFwet), intent(inout) :: this                    ! test object
-      real(r8), parameter :: fwet_veg = 0.125_r8                    ! canopy wetted fraction [0-1]
-      real(r8), parameter :: h2o_vol_top = 0.1875_r8                ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.25_r8                       ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_liqvol_top = 0.1875_r8             ! liquid volumetric water, top soil layer [m3/m3]
       real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
-      real(r8), parameter :: expect_soil = 0.375_r8                 ! h2o_vol_top/watsat_top [0-1]
+      real(r8), parameter :: expect_soil = 0.375_r8                 ! h2o_liqvol_top/watsat_top [0-1]
       real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
-      real(r8), parameter :: expect_scaler = 0.75_r8                ! expect_proxy/test_vcmax_thresh [0-1]
 
-      call this%patch%UpdateMossFwet(fwet_veg, h2o_vol_top, watsat_top)
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
 
-      @assertEqual(expect_soil, this%patch%fwet_moss_soil, tolerance=tol)
-      @assertEqual(fwet_veg, this%patch%fwet_moss_canopy, tolerance=tol)
-      @assertEqual(expect_proxy, this%patch%fwet_moss, tolerance=tol)
-      @assertEqual(expect_scaler, this%patch%moss_wetness_scaler, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_liq, tolerance=tol)
 
-    end subroutine UpdateMossFwet_SoilWetterThanCanopy_ProxyTakesSoil
+    end subroutine UpdateMossFwetLiq_SoilWetterThanCanopy_ProxyTakesSoil
 
     @Test
-    subroutine UpdateMossFwet_CanopyWetterThanSoil_ProxyTakesCanopy(this)
-      ! UpdateMossFwet must take the proxy from the canopy ingredient when the canopy is
-      ! wetter than the top soil layer.
+    subroutine UpdateMossFwetLiq_CanopyWetterThanSoil_ProxyTakesCanopy(this)
+      ! UpdateMossFwetLiq must take the liquid proxy from the canopy ingredient (liquid
+      ! only) when the canopy is wetter than the top soil layer.
       !
-      ! The twin of UpdateMossFwet_SoilWetterThanCanopy_ProxyTakesSoil, which differs only
-      ! in which of the two ingredients is the larger; the porosity is the same in both.
-      ! This configuration is rare in a coupled run, because the host caps the canopy
-      ! wetted fraction at its maximum_leaf_wetted_fraction parameter, but the routine
-      ! makes no such assumption and neither does this test.
+      ! The twin of UpdateMossFwetLiq_SoilWetterThanCanopy_ProxyTakesSoil, which differs
+      ! only in which of the two ingredients is the larger; the porosity is the same in
+      ! both.
+      ! UpdateMossFwetTot_CanopyWetterThanSoil_ProxyTakesCanopy is the same case for the
+      ! total proxy.
       class(TestMossFwet), intent(inout) :: this                    ! test object
-      real(r8), parameter :: fwet_veg = 0.3125_r8                   ! canopy wetted fraction [0-1]
-      real(r8), parameter :: h2o_vol_top = 0.0625_r8                ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.625_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_liqvol_top = 0.0625_r8             ! liquid volumetric water, top soil layer [m3/m3]
       real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
-      real(r8), parameter :: expect_soil = 0.125_r8                 ! h2o_vol_top/watsat_top [0-1]
-      real(r8), parameter :: expect_proxy = fwet_veg                ! the wetter ingredient [0-1]
-      real(r8), parameter :: expect_scaler = 0.625_r8               ! expect_proxy/test_vcmax_thresh [0-1]
+      real(r8), parameter :: expect_soil = 0.125_r8                 ! h2o_liqvol_top/watsat_top [0-1]
+      real(r8), parameter :: expect_proxy = liqcan_frac             ! the wetter ingredient [0-1]
 
-      call this%patch%UpdateMossFwet(fwet_veg, h2o_vol_top, watsat_top)
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
 
-      @assertEqual(expect_soil, this%patch%fwet_moss_soil, tolerance=tol)
-      @assertEqual(fwet_veg, this%patch%fwet_moss_canopy, tolerance=tol)
-      @assertEqual(expect_proxy, this%patch%fwet_moss, tolerance=tol)
-      @assertEqual(expect_scaler, this%patch%moss_wetness_scaler, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_liq, tolerance=tol)
 
-    end subroutine UpdateMossFwet_CanopyWetterThanSoil_ProxyTakesCanopy
+    end subroutine UpdateMossFwetLiq_CanopyWetterThanSoil_ProxyTakesCanopy
 
     @Test
-    subroutine UpdateMossFwet_WaterAtPorosity_SoilSaturationIsOne(this)
-      ! UpdateMossFwet must report a fully saturated soil ingredient when the top soil
-      ! layer holds water exactly equal to its porosity.
+    subroutine UpdateMossFwetLiq_WaterAtPorosity_SoilSaturationIsOne(this)
+      ! UpdateMossFwetLiq must report a fully saturated soil ingredient when the top soil
+      ! layer holds liquid water exactly equal to its porosity.
       !
-      ! The twin of UpdateMossFwet_WaterAbovePorosity_SoilSaturationClampedToOne: same
-      ! canopy wetted fraction, same soil water, differing only in the porosity, which
+      ! The twin of UpdateMossFwetLiq_WaterAbovePorosity_SoilSaturationClampedToOne: same
+      ! canopy water fraction, same soil water, differing only in the porosity, which
       ! there is small enough that the ratio overshoots. This case is at the limit
       ! already, so it cannot pin that the upper clamp is enforced -- it behaves the same
       ! whether that clamp is present, off by one, or absent -- and its twin is the one
       ! that catches a dropped clamp. What it does pin is that a layer at porosity reads
       ! as exactly full rather than merely close to it.
       !
-      ! The soil ingredient, the proxy and the scaler all read exactly one here and in the
+      ! The soil ingredient and the proxy both read exactly one here and in the
       ! twin, so in these two cases alone a value written into the wrong member is caught
       ! only by the canopy assertion and by the setUp markers. Holding the soil water and
       ! the porosity equal, which is what puts this case at the limit, also makes it blind
       ! to a transposition of those two arguments; the twin, whose porosity is the smaller
-      ! of its pair, is not.
+      ! of its pair, is not. UpdateMossFwetTot_WaterAtPorosity_SoilSaturationIsOne is the
+      ! same case for the total proxy.
       class(TestMossFwet), intent(inout) :: this                    ! test object
-      real(r8), parameter :: fwet_veg = 0.0625_r8                   ! canopy wetted fraction [0-1]
-      real(r8), parameter :: h2o_vol_top = 0.375_r8                 ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.125_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_liqvol_top = 0.375_r8              ! liquid volumetric water, top soil layer [m3/m3]
       real(r8), parameter :: watsat_top = 0.375_r8                  ! porosity of top soil layer [m3/m3]
-      real(r8), parameter :: expect_soil = 1.0_r8                   ! h2o_vol_top/watsat_top [0-1]
+      real(r8), parameter :: expect_soil = 1.0_r8                   ! h2o_liqvol_top/watsat_top [0-1]
       real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
-      real(r8), parameter :: expect_scaler = 1.0_r8                 ! min(1, expect_proxy/test_vcmax_thresh) [0-1]
 
-      call this%patch%UpdateMossFwet(fwet_veg, h2o_vol_top, watsat_top)
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
 
-      @assertEqual(expect_soil, this%patch%fwet_moss_soil, tolerance=tol)
-      @assertEqual(fwet_veg, this%patch%fwet_moss_canopy, tolerance=tol)
-      @assertEqual(expect_proxy, this%patch%fwet_moss, tolerance=tol)
-      @assertEqual(expect_scaler, this%patch%moss_wetness_scaler, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_liq, tolerance=tol)
 
-    end subroutine UpdateMossFwet_WaterAtPorosity_SoilSaturationIsOne
+    end subroutine UpdateMossFwetLiq_WaterAtPorosity_SoilSaturationIsOne
 
     @Test
-    subroutine UpdateMossFwet_WaterAbovePorosity_SoilSaturationClampedToOne(this)
-      ! UpdateMossFwet must clamp the soil ingredient to full saturation when the top soil
-      ! layer holds more water than its porosity allows.
+    subroutine UpdateMossFwetLiq_WaterAbovePorosity_SoilSaturationClampedToOne(this)
+      ! UpdateMossFwetLiq must clamp the soil ingredient to full saturation when the top
+      ! soil layer holds more liquid water than its porosity allows.
       !
-      ! The twin of UpdateMossFwet_WaterAtPorosity_SoilSaturationIsOne: same canopy wetted
-      ! fraction, same soil water, differing only in the porosity, which here is small
-      ! enough that the ratio overshoots one. This is the case that has to grow into the
-      ! limit, so it is the one that catches a dropped upper clamp; its twin, sitting at
+      ! The twin of UpdateMossFwetLiq_WaterAtPorosity_SoilSaturationIsOne: same canopy
+      ! water fraction, same soil water, differing only in the porosity, which here is
+      ! small enough that the ratio overshoots one. This is the case that has to grow into
+      ! the limit, so it is the one that catches a dropped upper clamp; its twin, sitting at
       ! the limit already, cannot.
       !
-      ! The soil ingredient, the proxy and the scaler all read exactly one here and in the
+      ! The soil ingredient and the proxy both read exactly one here and in the
       ! twin, so in these two cases alone a value written into the wrong member is caught
       ! only by the canopy assertion and by the setUp markers.
+      ! UpdateMossFwetTot_WaterAbovePorosity_SoilSaturationClampedToOne is the same case
+      ! for the total proxy.
       class(TestMossFwet), intent(inout) :: this                    ! test object
-      real(r8), parameter :: fwet_veg = 0.0625_r8                   ! canopy wetted fraction [0-1]
-      real(r8), parameter :: h2o_vol_top = 0.375_r8                 ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.125_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_liqvol_top = 0.375_r8              ! liquid volumetric water, top soil layer [m3/m3]
       real(r8), parameter :: watsat_top = 0.25_r8                   ! porosity of top soil layer [m3/m3]
       real(r8), parameter :: expect_soil = 1.0_r8                   ! the ratio overshoots and is clamped [0-1]
       real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
-      real(r8), parameter :: expect_scaler = 1.0_r8                 ! min(1, expect_proxy/test_vcmax_thresh) [0-1]
 
-      call this%patch%UpdateMossFwet(fwet_veg, h2o_vol_top, watsat_top)
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
 
-      @assertEqual(expect_soil, this%patch%fwet_moss_soil, tolerance=tol)
-      @assertEqual(fwet_veg, this%patch%fwet_moss_canopy, tolerance=tol)
-      @assertEqual(expect_proxy, this%patch%fwet_moss, tolerance=tol)
-      @assertEqual(expect_scaler, this%patch%moss_wetness_scaler, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_liq, tolerance=tol)
 
-    end subroutine UpdateMossFwet_WaterAbovePorosity_SoilSaturationClampedToOne
+    end subroutine UpdateMossFwetLiq_WaterAbovePorosity_SoilSaturationClampedToOne
 
     @Test
-    subroutine UpdateMossFwet_NegativeSoilWater_SoilSaturationClampedToZero(this)
-      ! UpdateMossFwet must clamp the soil ingredient to zero when the top soil layer's
-      ! water content comes in negative.
+    subroutine UpdateMossFwetLiq_NegativeSoilWater_SoilSaturationClampedToZero(this)
+      ! UpdateMossFwetLiq must clamp the soil ingredient to zero when the top soil layer's
+      ! liquid water content comes in negative.
       !
-      ! The only case in which the lower clamp binds, so the only one that catches its
-      ! removal. The canopy ingredient is the wetter of the two here, which keeps the
-      ! proxy away from zero and so keeps a clamped-to-zero soil ingredient
-      ! distinguishable from a proxy that has also collapsed.
+      ! The only liquid-proxy case in which the lower clamp binds, so the only one that
+      ! catches its removal from this routine. The canopy ingredient (liquid only) is
+      ! the wetter of the two here, which keeps the proxy away from zero and so keeps a
+      ! clamped-to-zero soil ingredient distinguishable from a proxy that has also
+      ! collapsed.
+      ! UpdateMossFwetTot_NegativeSoilWater_SoilSaturationClampedToZero is the same case
+      ! for the total proxy.
       class(TestMossFwet), intent(inout) :: this                    ! test object
-      real(r8), parameter :: fwet_veg = 0.1875_r8                   ! canopy wetted fraction [0-1]
-      real(r8), parameter :: h2o_vol_top = -0.125_r8                ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.375_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_liqvol_top = -0.125_r8             ! liquid volumetric water, top soil layer [m3/m3]
       real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
       real(r8), parameter :: expect_soil = 0.0_r8                   ! the ratio undershoots and is clamped [0-1]
-      real(r8), parameter :: expect_proxy = fwet_veg                ! the wetter ingredient [0-1]
-      real(r8), parameter :: expect_scaler = 0.375_r8               ! expect_proxy/test_vcmax_thresh [0-1]
+      real(r8), parameter :: expect_proxy = liqcan_frac             ! the wetter ingredient [0-1]
 
-      call this%patch%UpdateMossFwet(fwet_veg, h2o_vol_top, watsat_top)
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
 
-      @assertEqual(expect_soil, this%patch%fwet_moss_soil, tolerance=tol)
-      @assertEqual(fwet_veg, this%patch%fwet_moss_canopy, tolerance=tol)
-      @assertEqual(expect_proxy, this%patch%fwet_moss, tolerance=tol)
-      @assertEqual(expect_scaler, this%patch%moss_wetness_scaler, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_liq, tolerance=tol)
 
-    end subroutine UpdateMossFwet_NegativeSoilWater_SoilSaturationClampedToZero
+    end subroutine UpdateMossFwetLiq_NegativeSoilWater_SoilSaturationClampedToZero
 
     @Test
-    subroutine UpdateMossFwet_SentinelPorosity_GuardZeroesSoilIngredient(this)
-      ! UpdateMossFwet must zero the soil ingredient when the host hands it the sentinel
+    subroutine UpdateMossFwetLiq_SentinelPorosity_GuardZeroesSoil(this)
+      ! UpdateMossFwetLiq must zero the soil ingredient when the host hands it the sentinel
       ! it writes for a column it has no soil data for.
       !
       ! The sentinel is carried in the soil water as well as in the porosity, which is
       ! what wrap_btran actually writes into both fields for a column outside the
       ! exposed-vegetation filter. That is load-bearing rather than decorative: with a
-      ! valid positive soil water beside a sentinel porosity, deleting the guard yields a
-      ! negative ratio that the lower clamp returns to zero, which is the answer the guard
-      ! gives, and the case would pass with the guard gone. With the sentinel in both
-      ! fields the ratio is exactly one instead, so a deleted or inverted guard shows up.
+      ! valid positive soil water beside a sentinel porosity, deleting the porosity check
+      ! in MossSoilSaturation (which zeroes the soil ingredient unless watsat_top >
+      ! nearzero) yields a negative ratio that the lower clamp returns to zero, which is
+      ! the answer the check gives, and the case would pass with the check gone. With the
+      ! sentinel in both fields the ratio is exactly one instead, so a deleted or inverted
+      ! check shows up.
       !
-      ! The twin of UpdateMossFwet_PorosityBelowNearzero_GuardZeroesSoilIngredient, which
-      ! uses the same canopy wetted fraction and differs only in the porosity it rejects.
+      ! The twin of UpdateMossFwetLiq_PorosityBelowNearzero_GuardZeroesSoil,
+      ! which uses the same canopy water fraction and differs only in the porosity it
+      ! rejects. UpdateMossFwetTot_SentinelPorosity_GuardZeroesSoil is the same
+      ! case for the total proxy.
       class(TestMossFwet), intent(inout) :: this                    ! test object
-      real(r8), parameter :: fwet_veg = 0.4375_r8                   ! canopy wetted fraction [0-1]
-      real(r8), parameter :: h2o_vol_top = watsat_sentinel          ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.875_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_liqvol_top = watsat_sentinel       ! liquid volumetric water, top soil layer [m3/m3]
       real(r8), parameter :: watsat_top = watsat_sentinel           ! porosity of top soil layer [m3/m3]
-      real(r8), parameter :: expect_soil = 0.0_r8                   ! the guard rejects the porosity [0-1]
-      real(r8), parameter :: expect_proxy = fwet_veg                ! the wetter ingredient [0-1]
-      real(r8), parameter :: expect_scaler = 0.875_r8               ! expect_proxy/test_vcmax_thresh [0-1]
+      real(r8), parameter :: expect_soil = 0.0_r8                   ! the porosity check rejects it [0-1]
+      real(r8), parameter :: expect_proxy = liqcan_frac             ! the wetter ingredient [0-1]
 
-      call this%patch%UpdateMossFwet(fwet_veg, h2o_vol_top, watsat_top)
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
 
-      @assertEqual(expect_soil, this%patch%fwet_moss_soil, tolerance=tol)
-      @assertEqual(fwet_veg, this%patch%fwet_moss_canopy, tolerance=tol)
-      @assertEqual(expect_proxy, this%patch%fwet_moss, tolerance=tol)
-      @assertEqual(expect_scaler, this%patch%moss_wetness_scaler, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_liq, tolerance=tol)
 
-    end subroutine UpdateMossFwet_SentinelPorosity_GuardZeroesSoilIngredient
+    end subroutine UpdateMossFwetLiq_SentinelPorosity_GuardZeroesSoil
 
     @Test
-    subroutine UpdateMossFwet_PorosityBelowNearzero_GuardZeroesSoilIngredient(this)
-      ! UpdateMossFwet must zero the soil ingredient when the top soil layer's porosity is
-      ! positive but negligibly small.
+    subroutine UpdateMossFwetLiq_PorosityBelowNearzero_GuardZeroesSoil(this)
+      ! UpdateMossFwetLiq must zero the soil ingredient when the top soil layer's porosity
+      ! is positive but negligibly small.
       !
-      ! The twin of UpdateMossFwet_SentinelPorosity_GuardZeroesSoilIngredient, which uses
-      ! the same canopy wetted fraction and differs only in the porosity it rejects. This
-      ! is the only case that pins the guard's threshold as strictly positive: a porosity
-      ! of exactly the sentinel is rejected by a bare "greater than zero" test just as it
-      ! is by the real one, whereas this porosity is not. The soil water is valid and
-      ! large enough that dividing by this porosity overshoots the upper clamp, so a guard
-      ! that let it through would give a fully saturated soil ingredient rather than a dry
-      ! one.
+      ! The twin of UpdateMossFwetLiq_SentinelPorosity_GuardZeroesSoil, which
+      ! uses the same canopy water fraction and differs only in the porosity it rejects.
+      ! This is the only liquid-proxy case that pins the threshold of the porosity check
+      ! in MossSoilSaturation (watsat_top > nearzero) as strictly positive: a porosity of
+      ! exactly the sentinel is rejected by a bare "greater than zero" test just as it is
+      ! by the real one, whereas this porosity is not. The soil
+      ! water is valid and large enough that dividing by this porosity overshoots the
+      ! upper clamp, so a check that let it through would give a fully saturated soil
+      ! ingredient rather than a dry one.
       !
       ! It bounds the threshold from below, and it does so tightly: its porosity is a
-      ! quarter of the real threshold rather than orders of magnitude under it.
-      ! UpdateMossFwet_PorosityAboveNearzero_GuardAdmitsSoilIngredient bounds it from
-      ! above at twice the threshold, and the pair is worth far more than either half --
+      ! quarter of nearzero rather than orders of magnitude under it.
+      ! UpdateMossFwetLiq_PorosityAboveNearzero_GuardAdmitsSoil bounds it from
+      ! above at twice nearzero, and the pair is worth far more than either half --
       ! together they hold the threshold inside a factor of eight, where a loose bracket
       ! would let it move by orders of magnitude with every test here still passing.
+      ! UpdateMossFwetTot_PorosityBelowNearzero_GuardZeroesSoil is the same case
+      ! for the total proxy.
       class(TestMossFwet), intent(inout) :: this                    ! test object
-      real(r8), parameter :: fwet_veg = 0.4375_r8                   ! canopy wetted fraction [0-1]
-      real(r8), parameter :: h2o_vol_top = 0.75_r8                  ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.875_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_liqvol_top = 0.75_r8               ! liquid volumetric water, top soil layer [m3/m3]
       real(r8), parameter :: watsat_top = watsat_below_nearzero     ! porosity of top soil layer [m3/m3]
-      real(r8), parameter :: expect_soil = 0.0_r8                   ! the guard rejects the porosity [0-1]
-      real(r8), parameter :: expect_proxy = fwet_veg                ! the wetter ingredient [0-1]
-      real(r8), parameter :: expect_scaler = 0.875_r8               ! expect_proxy/test_vcmax_thresh [0-1]
+      real(r8), parameter :: expect_soil = 0.0_r8                   ! the porosity check rejects it [0-1]
+      real(r8), parameter :: expect_proxy = liqcan_frac             ! the wetter ingredient [0-1]
 
-      call this%patch%UpdateMossFwet(fwet_veg, h2o_vol_top, watsat_top)
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
 
-      @assertEqual(expect_soil, this%patch%fwet_moss_soil, tolerance=tol)
-      @assertEqual(fwet_veg, this%patch%fwet_moss_canopy, tolerance=tol)
-      @assertEqual(expect_proxy, this%patch%fwet_moss, tolerance=tol)
-      @assertEqual(expect_scaler, this%patch%moss_wetness_scaler, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_liq, tolerance=tol)
 
-    end subroutine UpdateMossFwet_PorosityBelowNearzero_GuardZeroesSoilIngredient
+    end subroutine UpdateMossFwetLiq_PorosityBelowNearzero_GuardZeroesSoil
 
     @Test
-    subroutine UpdateMossFwet_PorosityAboveNearzero_GuardAdmitsSoilIngredient(this)
-      ! UpdateMossFwet must admit a top soil layer whose porosity is small but still above
-      ! the threshold below which the guard rejects it.
+    subroutine UpdateMossFwetLiq_PorosityAboveNearzero_GuardAdmitsSoil(this)
+      ! UpdateMossFwetLiq must admit a top soil layer whose porosity is small but still
+      ! above the threshold below which the porosity check in MossSoilSaturation rejects it.
       !
-      ! The twin of UpdateMossFwet_PorosityBelowNearzero_GuardZeroesSoilIngredient: the
-      ! two straddle the guard's threshold at twice it and a quarter of it, holding it
-      ! inside a factor of eight. This is the only case in the file that has to grow into
-      ! acceptance -- every other porosity the guard must admit sits tens of orders of
-      ! magnitude above the threshold -- so without it the threshold could be raised by
-      ! thirty orders of magnitude and every other test here would still pass.
+      ! The twin of UpdateMossFwetLiq_PorosityBelowNearzero_GuardZeroesSoil: the
+      ! two straddle the threshold of the porosity check in MossSoilSaturation at twice
+      ! nearzero and a quarter of it, holding it inside a factor of eight.
+      ! This is the only liquid-proxy case that has to grow into acceptance -- every other
+      ! porosity the check must admit sits tens of orders of magnitude above the threshold
+      ! -- so without it the threshold could be raised by thirty orders of magnitude and
+      ! every other liquid-proxy test here would still pass.
       !
       ! The soil water and the porosity differ by an exact power of two, so their ratio is
-      ! exact and neither clamp is involved in reaching it.
+      ! exact and neither clamp is involved in reaching it. The soil water is set relative
+      ! to the porosity, so it follows nearzero along with it.
+      ! UpdateMossFwetTot_PorosityAboveNearzero_GuardAdmitsSoil is the same case
+      ! for the total proxy.
       class(TestMossFwet), intent(inout) :: this                    ! test object
-      real(r8), parameter :: fwet_veg = 0.0625_r8                   ! canopy wetted fraction [0-1]
-      real(r8), parameter :: h2o_vol_top = 5.0e-31_r8               ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.125_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_liqvol_top = 0.25_r8*watsat_above_nearzero ! liquid volumetric water, top soil layer [m3/m3]
       real(r8), parameter :: watsat_top = watsat_above_nearzero     ! porosity of top soil layer [m3/m3]
-      real(r8), parameter :: expect_soil = 0.25_r8                  ! h2o_vol_top/watsat_top [0-1]
+      real(r8), parameter :: expect_soil = 0.25_r8                  ! h2o_liqvol_top/watsat_top [0-1]
       real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
-      real(r8), parameter :: expect_scaler = 0.5_r8                 ! expect_proxy/test_vcmax_thresh [0-1]
 
-      call this%patch%UpdateMossFwet(fwet_veg, h2o_vol_top, watsat_top)
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
 
-      @assertEqual(expect_soil, this%patch%fwet_moss_soil, tolerance=tol)
-      @assertEqual(fwet_veg, this%patch%fwet_moss_canopy, tolerance=tol)
-      @assertEqual(expect_proxy, this%patch%fwet_moss, tolerance=tol)
-      @assertEqual(expect_scaler, this%patch%moss_wetness_scaler, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_liq, tolerance=tol)
 
-    end subroutine UpdateMossFwet_PorosityAboveNearzero_GuardAdmitsSoilIngredient
+    end subroutine UpdateMossFwetLiq_PorosityAboveNearzero_GuardAdmitsSoil
 
     @Test
-    subroutine UpdateMossWetnessScaler_ProxyBelowThreshold_ScalesLinearly(this)
-      ! UpdateMossWetnessScaler must cut moss photosynthetic capacity in proportion to the
-      ! proxy when the moss is drier than the wetness at which it performs fully.
+    subroutine UpdateMossFwetLiq_TotalProxySeeded_TotalUntouched(this)
+      ! UpdateMossFwetLiq must leave the total proxy and its two ingredients exactly as it
+      ! found them.
       !
-      ! The only one of the three scaler cases whose result is not full capacity, so the
-      ! only one that pins the proportionality at all; its siblings both sit on the clamp.
-      ! The proxy is set directly here rather than through UpdateMossFwet, which is how
-      ! the restart read and patch fusion call this routine.
-      !
-      ! The threshold differs from the one the UpdateMossFwet cases run at, so that
-      ! replacing the host scalar in the source with either literal fails somewhere.
-      !
-      ! The soil and canopy ingredients are asserted to still hold their setUp markers:
-      ! this routine must leave both of them alone, and the restart and fusion callers
-      ! depend on that. The proxy is not asserted here, and does not need to be: it is the
-      ! quantity this routine reads, and that it survives the call is covered by the
-      ! UpdateMossFwet cases, which read the proxy back after the refresh call this
-      ! routine is reached from.
+      ! setUp seeds all six members with distinct negative markers; after the call the
+      ! total proxy, the total soil ingredient and the total canopy ingredient must still
+      ! hold theirs. The inputs are an ordinary in-range case, chosen so that the liquid
+      ! values the routine writes (soil 0.375, proxy 0.375, canopy_liq 0.125) are none of
+      ! them a marker, so a routine that also wrote the liquid results into the total
+      ! members, or zeroed them, is caught either way. The liquid members it does write
+      ! are pinned by the UpdateMossFwetLiq carry-over cases above. The twin is
+      ! UpdateMossFwetTot_LiquidProxySeeded_LiquidUntouched.
       class(TestMossFwet), intent(inout) :: this                    ! test object
-      real(r8), parameter :: fwet_moss = 0.125_r8                   ! moss wetness proxy [0-1]
-      real(r8), parameter :: expect_scaler = 0.5_r8                 ! fwet_moss/test_vcmax_thresh_scaler [0-1]
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.25_r8                       ! canopy liquid water [mm H2O]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_liqvol_top = 0.1875_r8             ! liquid volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
 
-      hlm_moss_vcmax_fwet_thresh = test_vcmax_thresh_scaler
-      this%patch%fwet_moss = fwet_moss
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
 
-      call this%patch%UpdateMossWetnessScaler()
+      @assertEqual(marker_soil_tot, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(marker_fwet_tot, this%patch%fwet_moss_tot, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
 
-      @assertEqual(marker_soil, this%patch%fwet_moss_soil, tolerance=tol)
-      @assertEqual(marker_canopy, this%patch%fwet_moss_canopy, tolerance=tol)
-      @assertEqual(expect_scaler, this%patch%moss_wetness_scaler, tolerance=tol)
-
-    end subroutine UpdateMossWetnessScaler_ProxyBelowThreshold_ScalesLinearly
+    end subroutine UpdateMossFwetLiq_TotalProxySeeded_TotalUntouched
 
     @Test
-    subroutine UpdateMossWetnessScaler_ProxyAtThreshold_ReachesFullCapacity(this)
-      ! UpdateMossWetnessScaler must give moss its full photosynthetic capacity exactly at
-      ! the wetness at which it performs fully.
+    subroutine UpdateMossFwetLiq_SnowBuried_CanopyZero(this)
+      ! By convention, we set fwet_moss_canopy_liq to zero when buried by snow. This is to force the
+      ! moss liquid proxy, fwet_moss_liq, to use the soil saturation in such cases. At the time of writing, this avoids potentially weird results due to a FATES floor on LAI and SAI. Once that's removed, this convention is still useful, because a patch with ELAI+ESAI=0 would have zero water capacity.
+      !
+      ! This test also covers the case where there is no foliage at all in the patch.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 1.75_r8                       ! canopy liquid water [mm H2O]
+      real(r8), parameter :: expect_fwet_moss_canopy_liq = 0._r8    ! by convention; see test header
+      real(r8), parameter :: exposed_vai = 0._r8                    ! exposed LAI+SAI [m2/m2]
+      ! Soil drier than canopy, but the liquid proxy (fwet_moss_liq) should still take the soil's value because we're setting the canopy component to zero.
+      real(r8), parameter :: h2o_liqvol_top = 0.1875_r8             ! liquid volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = h2o_liqvol_top / watsat_top
+
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
+
+      @assertEqual(expect_fwet_moss_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_soil_tot, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(marker_fwet_tot, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetLiq_SnowBuried_CanopyZero
+
+    @Test
+    subroutine UpdateMossFwetLiq_SnowBuriedNoCapacity_CanopyZero(this)
+      ! By convention, we set fwet_moss_canopy_liq to zero when buried by snow, *even when there is no capacity*.
+      !
+      ! As UpdateMossFwetLiq_SnowBuried_CanopyZero, but making sure behavior is the same when there's no capacity. This could happen if the 0.1 floor on ELAI and ESAI is ever removed. See header of that test for more information.
+      !
+      ! This test also covers the case where there is no foliage at all in the patch.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 0._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0._r8                         ! canopy liquid water [mm H2O]
+      real(r8), parameter :: expect_fwet_moss_canopy_liq = 0._r8    ! by convention; see test header
+      real(r8), parameter :: exposed_vai = 0._r8                    ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_liqvol_top = 0.1875_r8             ! liquid volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = h2o_liqvol_top / watsat_top
+
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
+
+      @assertEqual(expect_fwet_moss_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(expect_soil, this%patch%fwet_moss_liq, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_soil_tot, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(marker_fwet_tot, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetLiq_SnowBuriedNoCapacity_CanopyZero
+
+    @Test
+    subroutine UpdateMossFwetLiq_StoreAboveCapacity_CanopyClampedToOne(this)
+      ! If the HLM says liquid storage is above capacity, fwet_moss_canopy_liq must not exceed 1. At the time of writing, this can happen because drip in CLM only happens on timesteps with precipitation -- if liquid storage starts at capacity on a day with no precipitation where exposed VAI decreases, it'll go above 1.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 1.5 * liqcanmx                ! canopy liquid water [mm H2O]
+      real(r8), parameter :: expect_fwet_moss_canopy_liq = 1._r8    ! by convention; see test header
+      ! Exposed VAI > 0 is all that matters
+      real(r8), parameter :: exposed_vai = 0.625_r8                 ! exposed LAI+SAI [m2/m2]
+      ! Note that we're not testing soil water here
+      real(r8), parameter :: h2o_liqvol_top = 0._r8                 ! liquid volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
+
+      @assertEqual(expect_fwet_moss_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+
+    end subroutine UpdateMossFwetLiq_StoreAboveCapacity_CanopyClampedToOne
+
+    @Test
+    subroutine UpdateMossFwetLiq_StoreBelowZero_CanopyClampedToZero(this)
+      ! If the HLM says liquid storage is negative somehow, fwet_moss_canopy_liq must be zero. Defensive against what would hopefully just be roundoff-level discrepancies.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = -100                          ! canopy liquid water [mm H2O]
+      real(r8), parameter :: expect_fwet_moss_canopy_liq = 0._r8    ! by convention; see test header
+      ! Exposed VAI > 0 is all that matters
+      real(r8), parameter :: exposed_vai = 0.625_r8                 ! exposed LAI+SAI [m2/m2]
+      ! Note that we're not testing soil water here
+      real(r8), parameter :: h2o_liqvol_top = 0._r8                 ! liquid volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
+
+      @assertEqual(expect_fwet_moss_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+
+    end subroutine UpdateMossFwetLiq_StoreBelowZero_CanopyClampedToZero
+
+    @Test
+    subroutine UpdateMossFwetLiq_ExposedAreaNoCapacity_Aborts(this)
+      ! If there is exposed vegetation but the HLM says liquid storage capacity is (near) zero, that should throw an error.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 0.25_r8 * nearzero          ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: exposed_vai = 0.625_r8                 ! exposed LAI+SAI [m2/m2]
+      ! None of the rest of these parameters matter for this test
+      real(r8), parameter :: liqcan = 24.87_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: h2o_liqvol_top = 0._r8                 ! liquid volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      ! Expected error message for failure
+      character(len=:), allocatable   :: expected_msg
+
+      expected_msg = endrun_msg("Problem in UpdateMossFwetLiq: Liquid storage capacity is zero despite there being exposed vegetation")
+
+      call this%patch%UpdateMossFwetLiq(liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
+
+      @assertExceptionRaised(expected_msg)
+
+    end subroutine UpdateMossFwetLiq_ExposedAreaNoCapacity_Aborts
+
+    ! ======================================================================================
+    ! UpdateMossFwetTot: the total-water proxy and its two ingredients
+    ! ======================================================================================
+
+    @Test
+    subroutine UpdateMossFwetTot_SoilWetterThanCanopy_ProxyTakesSoil(this)
+      ! UpdateMossFwetTot must take the total proxy from the soil ingredient when the top
+      ! soil layer is wetter than the canopy.
+      !
+      ! Uses the same numbers as UpdateMossFwetLiq_SoilWetterThanCanopy_ProxyTakesSoil,
+      ! whose description says why these values, but asserts the total-proxy soil
+      ! ingredient and proxy (fwet_moss_soil_tot, fwet_moss_tot) where that test asserts
+      ! the liquid ones; each asserts its own canopy member (fwet_moss_canopy_tot here,
+      ! fwet_moss_canopy_liq there); the two routines are required to compute their soil
+      ! ingredient the same way. The twin within this routine is
+      ! UpdateMossFwetTot_CanopyWetterThanSoil_ProxyTakesCanopy.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.25_r8                       ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: snocanmx = 6._r8                       ! canopy snow water capacity [mm H2O]
+      ! Snow intentionally zero in this test; tested elsewhere in this file
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_totvol_top = 0.1875_r8             ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = 0.375_r8                 ! h2o_totvol_top/watsat_top [0-1]
+      real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_SoilWetterThanCanopy_ProxyTakesSoil
+
+    @Test
+    subroutine UpdateMossFwetTot_CanopyWetterThanSoil_ProxyTakesCanopy(this)
+      ! UpdateMossFwetTot must take the total proxy from the canopy ingredient
+      ! when the canopy is wetter than the top soil layer.
+      !
+      ! Uses the same numbers as UpdateMossFwetLiq_CanopyWetterThanSoil_ProxyTakesCanopy,
+      ! whose description says why these values, but asserts the total-proxy soil
+      ! ingredient and proxy (fwet_moss_soil_tot, fwet_moss_tot) where that test asserts
+      ! the liquid ones; each asserts its own canopy member (fwet_moss_canopy_tot here,
+      ! fwet_moss_canopy_liq there). The twin within this routine is
+      ! UpdateMossFwetTot_SoilWetterThanCanopy_ProxyTakesSoil.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.625_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: snocanmx = 6._r8                       ! canopy snow water capacity [mm H2O]
+      ! Snow intentionally zero in this test; tested elsewhere in this file
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_totvol_top = 0.0625_r8             ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = 0.125_r8                 ! h2o_totvol_top/watsat_top [0-1]
+      real(r8), parameter :: expect_proxy = liqcan_frac             ! the wetter ingredient [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_CanopyWetterThanSoil_ProxyTakesCanopy
+
+    @Test
+    subroutine UpdateMossFwetTot_WaterAtPorosity_SoilSaturationIsOne(this)
+      ! UpdateMossFwetTot must report a fully saturated soil ingredient when the top soil
+      ! layer holds total water exactly equal to its porosity.
+      !
+      ! Uses the same numbers as UpdateMossFwetLiq_WaterAtPorosity_SoilSaturationIsOne,
+      ! whose description says what a case already at the limit can and cannot pin, but
+      ! asserts the total-proxy soil ingredient and proxy (fwet_moss_soil_tot,
+      ! fwet_moss_tot) where that test asserts the liquid ones; each asserts its own
+      ! canopy member (fwet_moss_canopy_tot here, fwet_moss_canopy_liq there). The twin
+      ! within this routine, the one that catches a dropped upper clamp, is
+      ! UpdateMossFwetTot_WaterAbovePorosity_SoilSaturationClampedToOne.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.125_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: snocanmx = 6._r8                       ! canopy snow water capacity [mm H2O]
+      ! Snow intentionally zero in this test; tested elsewhere in this file
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_totvol_top = 0.375_r8              ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.375_r8                  ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = 1.0_r8                   ! h2o_totvol_top/watsat_top [0-1]
+      real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_WaterAtPorosity_SoilSaturationIsOne
+
+    @Test
+    subroutine UpdateMossFwetTot_WaterAbovePorosity_SoilSaturationClampedToOne(this)
+      ! UpdateMossFwetTot must clamp the soil ingredient to full saturation when the top
+      ! soil layer holds more total water than its porosity allows.
+      !
+      ! Uses the same numbers as
+      ! UpdateMossFwetLiq_WaterAbovePorosity_SoilSaturationClampedToOne, but asserts the
+      ! total-proxy soil ingredient and proxy (fwet_moss_soil_tot, fwet_moss_tot) where
+      ! that test asserts the liquid ones; each asserts its own canopy member
+      ! (fwet_moss_canopy_tot here, fwet_moss_canopy_liq there). This is the total-proxy
+      ! case that has to grow into the limit, so it is the one that catches a dropped
+      ! upper clamp in this routine; its twin
+      ! UpdateMossFwetTot_WaterAtPorosity_SoilSaturationIsOne cannot.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.125_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: snocanmx = 6._r8                       ! canopy snow water capacity [mm H2O]
+      ! Snow intentionally zero in this test; tested elsewhere in this file
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_totvol_top = 0.375_r8              ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.25_r8                   ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = 1.0_r8                   ! the ratio overshoots and is clamped [0-1]
+      real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_WaterAbovePorosity_SoilSaturationClampedToOne
+
+    @Test
+    subroutine UpdateMossFwetTot_NegativeSoilWater_SoilSaturationClampedToZero(this)
+      ! UpdateMossFwetTot must clamp the soil ingredient to zero when the top soil layer's
+      ! total water content comes in negative.
+      !
+      ! Uses the same numbers as
+      ! UpdateMossFwetLiq_NegativeSoilWater_SoilSaturationClampedToZero, whose description
+      ! says why the canopy ingredient is the wetter one here, but asserts the total-proxy
+      ! soil ingredient and proxy (fwet_moss_soil_tot, fwet_moss_tot) where that test
+      ! asserts the liquid ones; each asserts its own canopy member (fwet_moss_canopy_tot
+      ! here, fwet_moss_canopy_liq there). The only total-proxy case in which the lower
+      ! clamp binds.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.375_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: snocanmx = 6._r8                       ! canopy snow water capacity [mm H2O]
+      ! Snow intentionally zero in this test; tested elsewhere in this file
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_totvol_top = -0.125_r8             ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = 0.0_r8                   ! the ratio undershoots and is clamped [0-1]
+      real(r8), parameter :: expect_proxy = liqcan_frac             ! the wetter ingredient [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_NegativeSoilWater_SoilSaturationClampedToZero
+
+    @Test
+    subroutine UpdateMossFwetTot_SentinelPorosity_GuardZeroesSoil(this)
+      ! UpdateMossFwetTot must zero the soil ingredient when the host hands it the sentinel
+      ! it writes for a column it has no soil data for.
+      !
+      ! Uses the same numbers as UpdateMossFwetLiq_SentinelPorosity_GuardZeroesSoil, whose
+      ! description says why the sentinel has to be in the soil water as well as the
+      ! porosity for a deleted porosity check to show, but asserts the total-proxy soil
+      ! ingredient and proxy (fwet_moss_soil_tot, fwet_moss_tot) where that test asserts
+      ! the liquid ones; each asserts its own canopy member (fwet_moss_canopy_tot here,
+      ! fwet_moss_canopy_liq there). The twin within this routine is
+      ! UpdateMossFwetTot_PorosityBelowNearzero_GuardZeroesSoil.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.875_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: snocanmx = 6._r8                       ! canopy snow water capacity [mm H2O]
+      ! Snow intentionally zero in this test; tested elsewhere in this file
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_totvol_top = watsat_sentinel       ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = watsat_sentinel           ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = 0.0_r8                   ! the porosity check rejects it [0-1]
+      real(r8), parameter :: expect_proxy = liqcan_frac             ! the wetter ingredient [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_SentinelPorosity_GuardZeroesSoil
+
+    @Test
+    subroutine UpdateMossFwetTot_PorosityBelowNearzero_GuardZeroesSoil(this)
+      ! UpdateMossFwetTot must zero the soil ingredient when the top soil layer's porosity
+      ! is positive but negligibly small.
+      !
+      ! Uses the same numbers as UpdateMossFwetLiq_PorosityBelowNearzero_GuardZeroesSoil,
+      ! whose description says how tightly this porosity bounds the threshold of the
+      ! porosity check in MossSoilSaturation from below, but asserts the total-proxy soil
+      ! ingredient and proxy (fwet_moss_soil_tot, fwet_moss_tot) where that test asserts
+      ! the liquid ones; each asserts its own canopy member (fwet_moss_canopy_tot here,
+      ! fwet_moss_canopy_liq there). It pairs with
+      ! UpdateMossFwetTot_PorosityAboveNearzero_GuardAdmitsSoil, which bounds it from
+      ! above, and with UpdateMossFwetTot_SentinelPorosity_GuardZeroesSoil, which differs
+      ! only in the porosity it rejects.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.875_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: snocanmx = 6._r8                       ! canopy snow water capacity [mm H2O]
+      ! Snow intentionally zero in this test; tested elsewhere in this file
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_totvol_top = 0.75_r8               ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = watsat_below_nearzero     ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = 0.0_r8                   ! the porosity check rejects it [0-1]
+      real(r8), parameter :: expect_proxy = liqcan_frac             ! the wetter ingredient [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_PorosityBelowNearzero_GuardZeroesSoil
+
+    @Test
+    subroutine UpdateMossFwetTot_PorosityAboveNearzero_GuardAdmitsSoil(this)
+      ! UpdateMossFwetTot must admit a top soil layer whose porosity is small but still
+      ! above the threshold below which the porosity check in MossSoilSaturation rejects it.
+      !
+      ! Uses the same numbers as UpdateMossFwetLiq_PorosityAboveNearzero_GuardAdmitsSoil,
+      ! but asserts the total-proxy soil ingredient and proxy (fwet_moss_soil_tot,
+      ! fwet_moss_tot) where that test asserts the liquid ones; each asserts its own
+      ! canopy member (fwet_moss_canopy_tot here, fwet_moss_canopy_liq there). The only
+      ! total-proxy case that has to grow into acceptance; with
+      ! UpdateMossFwetTot_PorosityBelowNearzero_GuardZeroesSoil it holds this routine's
+      ! threshold inside a factor of eight.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.125_r8                      ! canopy liquid water [mm H2O]
+      real(r8), parameter :: liqcan_frac = liqcan / liqcanmx        ! canopy liquid fraction of capacity [0-1]
+      real(r8), parameter :: snocanmx = 6._r8                       ! canopy snow water capacity [mm H2O]
+      ! Snow intentionally zero in this test; tested elsewhere in this file
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_totvol_top = 0.25_r8*watsat_above_nearzero ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = watsat_above_nearzero     ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = 0.25_r8                  ! h2o_totvol_top/watsat_top [0-1]
+      real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(liqcan_frac, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_PorosityAboveNearzero_GuardAdmitsSoil
+
+    @Test
+    subroutine UpdateMossFwetTot_LiquidProxySeeded_LiquidUntouched(this)
+      ! UpdateMossFwetTot must leave the liquid proxy and its two ingredients exactly as
+      ! it found them.
+      !
+      ! setUp seeds all six members with distinct negative markers; after the call the
+      ! liquid proxy, the liquid soil ingredient and the liquid canopy ingredient must
+      ! still hold theirs. The inputs
+      ! match UpdateMossFwetLiq_TotalProxySeeded_TotalUntouched, the twin, so the two
+      ! differ only in which routine is called and which members must survive it.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.25_r8                       ! canopy liquid water [mm H2O]
+      real(r8), parameter :: snocanmx = 6._r8                       ! canopy snow water capacity [mm H2O]
+      ! Snow intentionally zero in this test; tested elsewhere in this file
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      real(r8), parameter :: h2o_totvol_top = 0.1875_r8             ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_fwet_liq, this%patch%fwet_moss_liq, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_LiquidProxySeeded_LiquidUntouched
+
+    @Test
+    subroutine UpdateMossFwetTot_SnowFracLarger_CanopyFollowsSnow(this)
+      ! When canopy snow water as fraction of capacity exceeds the equivalent for liquid water, UpdateMossFwetTot() must set patch%fwet_moss_canopy_tot to the snow value. All the UpdateMossFwetTot* cases test the reverse, so this test has no one counterpart.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.25_r8                       ! canopy liquid water [mm H2O]
+      real(r8), parameter :: snocanmx = 4._r8                       ! canopy snow water capacity [mm H2O]
+      real(r8), parameter :: snocan = 1.875_r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: expect_proxy = snocan/snocanmx         ! the wetter ingredient [0-1]
+      real(r8), parameter :: exposed_vai = 1.5_r8                   ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      ! Note that we're not testing soil total water here
+      real(r8), parameter :: h2o_totvol_top = 0._r8                 ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_fwet_liq, this%patch%fwet_moss_liq, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_SnowFracLarger_CanopyFollowsSnow
+
+    @Test
+    subroutine UpdateMossFwetTot_SnowBuried_CanopyOne(this)
+      ! When there is no exposed vegetation, fwet_moss_canopy_tot must be set to 1. This convention is designed to ensure that, when moss is buried by snow, it's not read as dry.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0.25_r8                       ! canopy liquid water [mm H2O]
+      real(r8), parameter :: snocanmx = 8._r8                       ! canopy snow water capacity [mm H2O]
+      real(r8), parameter :: snocan = 7._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: expect_proxy = 1._r8                   ! by convention (see test header)
+      real(r8), parameter :: exposed_vai = 0._r8                    ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      ! Note that we're not testing soil total water here
+      real(r8), parameter :: h2o_totvol_top = 0._r8                 ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_fwet_liq, this%patch%fwet_moss_liq, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_SnowBuried_CanopyOne
+
+    @Test
+    subroutine UpdateMossFwetTot_SnowBuriedNoCapacity_CanopyOne(this)
+      ! When there is no capacity due to burial, fwet_moss_canopy_tot must be set to 1.
+      !
+      ! As UpdateMossFwetTot_SnowBuried_CanopyOne, but making sure behavior is the same when there's no capacity. This could happen if the 0.1 floor on ELAI and ESAI is ever removed.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 0._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0._r8                         ! canopy liquid water [mm H2O]
+      real(r8), parameter :: snocanmx = 0._r8                       ! canopy snow water capacity [mm H2O]
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: expect_proxy = 1._r8                   ! by convention (see test header)
+      real(r8), parameter :: exposed_vai = 0._r8                    ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      ! Note that we're not testing soil total water here
+      real(r8), parameter :: h2o_totvol_top = 0.125_r8             ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_fwet_liq, this%patch%fwet_moss_liq, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_SnowBuriedNoCapacity_CanopyOne
+
+    @Test
+    subroutine UpdateMossFwetTot_NoFoliage_ProxyTakesSoil(this)
+      ! When there is no live vegetation, the moisture proxy should take the soil's value.
+      !
+      ! This ensures justifiable behavior for moss fuel moisture.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      ! Nonzero values for water content, even though there is no foliage, to ensure that canopy water content is not considered. At present, this can actually happen because of the 0.1 [LS]AI floor.
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 1.75_r8                       ! canopy liquid water [mm H2O]
+      ! Nonzero values for water content, even though there is no foliage, to ensure that canopy water content is not considered. At present, this can actually happen because of the 0.1 [LS]AI floor.
+      real(r8), parameter :: snocanmx = 6._r8                       ! canopy snow water capacity [mm H2O]
+      real(r8), parameter :: snocan = 5._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 0._r8                    ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 0._r8                      ! total LAI+SAI [m2/m2]
+      ! Fractional soil water content intentionally smaller than fractional canopy water content for either liquid or snow water
+      real(r8), parameter :: h2o_totvol_top = 0.125_r8             ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = h2o_totvol_top / watsat_top  ! [0-1]
+      real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
+      real(r8), parameter :: expect_canopy_tot = 0._r8              ! by convention [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_fwet_liq, this%patch%fwet_moss_liq, tolerance=tol)
+    end subroutine UpdateMossFwetTot_NoFoliage_ProxyTakesSoil
+
+    @Test
+    subroutine UpdateMossFwetTot_NoFoliageNoCapacity_CanopyZero(this)
+      ! When there is no live vegetation and no canopy water capacity, the moisture proxy should take the soil's value without aborting.
+      !
+      ! This ensures justifiable behavior for moss fuel moisture after the 0.1 [LS]AI floor is removed.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      ! Nonzero values for water content, even though capacity is zero, to throw an error in case division by zero capacity is attempted.
+      real(r8), parameter :: liqcanmx = 0._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 1.75_r8                       ! canopy liquid water [mm H2O]
+      ! Nonzero values for water content, even though capacity is zero, to throw an error in case division by zero capacity is attempted.
+      real(r8), parameter :: snocanmx = 0._r8                       ! canopy snow water capacity [mm H2O]
+      real(r8), parameter :: snocan = 5._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: exposed_vai = 0._r8                    ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 0._r8                      ! total LAI+SAI [m2/m2]
+      ! Fractional soil water content intentionally smaller than fractional canopy water content for either liquid or snow water
+      real(r8), parameter :: h2o_totvol_top = 0.125_r8             ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      real(r8), parameter :: expect_soil = h2o_totvol_top / watsat_top  ! [0-1]
+      real(r8), parameter :: expect_proxy = expect_soil             ! the wetter ingredient [0-1]
+      real(r8), parameter :: expect_canopy_tot = 0._r8              ! by convention [0-1]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(expect_soil, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_fwet_liq, this%patch%fwet_moss_liq, tolerance=tol)
+    end subroutine UpdateMossFwetTot_NoFoliageNoCapacity_CanopyZero
+
+    @Test
+    subroutine UpdateMossFwetTot_SnowBuried_CanopyOne_DryCanopy(this)
+      ! When there is no exposed vegetation, fwet_moss_canopy_tot must be set to 1. This convention is designed to ensure that, when moss is buried by snow, it's not read as dry, *even if somehow the HLM has no canopy water*.
+      !
+      ! As UpdateMossFwetTot_SnowBuried_CanopyOne, minus the canopy water.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 2._r8                       ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0._r8                         ! canopy liquid water [mm H2O]
+      real(r8), parameter :: snocanmx = 8._r8                       ! canopy snow water capacity [mm H2O]
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: expect_proxy = 1._r8                   ! by convention (see test header)
+      real(r8), parameter :: exposed_vai = 0._r8                    ! exposed LAI+SAI [m2/m2]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      ! Note that we're not testing soil total water here
+      real(r8), parameter :: h2o_totvol_top = 0._r8                 ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_fwet_liq, this%patch%fwet_moss_liq, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
+      @assertEqual(expect_proxy, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+
+    end subroutine UpdateMossFwetTot_SnowBuried_CanopyOne_DryCanopy
+
+    @Test
+    subroutine UpdateMossFwetTot_ExposedAreaNoLiqCapacity_Aborts(this)
+      ! If there is exposed vegetation but the HLM says liquid storage capacity is (near) zero, that should throw an error.
+      !
+      ! Counterpart of UpdateMossFwetTot_ExposedAreaNoSnowCapacity_Aborts.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: liqcanmx = 0.25_r8 * nearzero          ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: exposed_vai = 2.34_r8                  ! exposed LAI+SAI [m2/m2]
+      ! None of the rest of these parameters matter for this test
+      real(r8), parameter :: liqcan = 0._r8                         ! canopy liquid water [mm H2O]
+      real(r8), parameter :: snocanmx = 8._r8                       ! canopy snow water capacity [mm H2O]
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      ! Note that we're not testing soil total water here
+      real(r8), parameter :: h2o_totvol_top = 0._r8                 ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      ! Expected error message for failure
+      character(len=:), allocatable   :: expected_msg
+
+      expected_msg = endrun_msg("Problem in UpdateMossFwetTot: Liquid storage capacity is zero despite there being exposed vegetation")
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertExceptionRaised(expected_msg)
+
+    end subroutine UpdateMossFwetTot_ExposedAreaNoLiqCapacity_Aborts
+
+    @Test
+    subroutine UpdateMossFwetTot_ExposedAreaNoSnowCapacity_Aborts(this)
+      ! If there is exposed vegetation but the HLM says snow storage capacity is (near) zero, that should throw an error.
+      !
+      ! Counterpart of UpdateMossFwetTot_ExposedAreaNoLiqCapacity_Aborts.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: snocanmx = 0.25_r8 * nearzero          ! canopy snow water capacity [mm H2O]
+      real(r8), parameter :: exposed_vai = 2.34_r8                  ! exposed LAI+SAI [m2/m2]
+      ! None of the rest of these parameters matter for this test
+      real(r8), parameter :: liqcanmx = 3.25_r8                     ! canopy liquid water capacity [mm H2O]
+      real(r8), parameter :: liqcan = 0._r8                         ! canopy liquid water [mm H2O]
+      real(r8), parameter :: snocan = 0._r8                         ! canopy snow water [mm H2O]
+      real(r8), parameter :: total_vai = 3._r8                      ! total LAI+SAI [m2/m2]
+      ! Note that we're not testing soil total water here
+      real(r8), parameter :: h2o_totvol_top = 0._r8                 ! total volumetric water, top soil layer [m3/m3]
+      real(r8), parameter :: watsat_top = 0.5_r8                    ! porosity of top soil layer [m3/m3]
+      ! Expected error message for failure
+      character(len=:), allocatable   :: expected_msg
+
+      expected_msg = endrun_msg("Problem in UpdateMossFwetTot: Snow storage capacity is zero despite there being exposed vegetation")
+
+      call this%patch%UpdateMossFwetTot(liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+
+      @assertExceptionRaised(expected_msg)
+
+    end subroutine UpdateMossFwetTot_ExposedAreaNoSnowCapacity_Aborts
+
+    ! ======================================================================================
+    ! MossWetnessScaler: derived from the liquid proxy alone
+    ! ======================================================================================
+
+    @Test
+    subroutine MossWetnessScaler_ProxyAtThreshold_ReachesFullCapacity(this)
+      ! MossWetnessScaler must give moss its full photosynthetic capacity exactly at
+      ! the liquid wetness at which it performs fully.
       !
       ! This case documents the design intent at the threshold, which the host namelist
       ! describes as the proxy at and above which moss performs fully. It does not pin
       ! that boundary as inclusive and cannot: the routine encodes no boundary, only a
       ! clamp on a ratio, which at a ratio of exactly one returns the same value whether
       ! the clamp is there or not. Its result is therefore necessarily the same as that of
-      ! UpdateMossWetnessScaler_ProxyAboveThreshold_HeldAtFullCapacity. What separates the
+      ! MossWetnessScaler_ProxyAboveThreshold_HeldAtFullCapacity. What separates the
       ! two is what reaches them: the sibling is the only one that catches a dropped
       ! clamp, while this case is caught by a threshold replaced with a literal, which
-      ! also catches UpdateMossWetnessScaler_ProxyBelowThreshold_ScalesLinearly.
+      ! also catches MossWetnessScaler_ProxyBelowThreshold_ScalesLinearly.
       !
-      ! The soil and canopy ingredients are asserted to still hold their setUp markers:
-      ! this routine must leave both of them alone, and the restart and fusion callers
-      ! depend on that. The proxy is not asserted here, and does not need to be: it is the
-      ! quantity this routine reads, and that it survives the call is covered by the
-      ! UpdateMossFwet cases, which read the proxy back after the refresh call this
-      ! routine is reached from.
+      ! The four ingredients are asserted to still hold their setUp markers, which pins
+      ! that evaluating the scaler leaves every other member as seeded. The proxies are
+      ! not asserted here, and do not need to be: the liquid one is the quantity the
+      ! scaler reads, and that UpdateMossFwetLiq writes it correctly is covered by the
+      ! UpdateMossFwetLiq cases.
       class(TestMossFwet), intent(inout) :: this                    ! test object
-      real(r8), parameter :: fwet_moss = 0.25_r8                    ! moss wetness proxy [0-1]
-      real(r8), parameter :: expect_scaler = 1.0_r8                 ! fwet_moss/test_vcmax_thresh_scaler [0-1]
+      real(r8), parameter :: fwet_moss_liq = test_vcmax_thresh_scaler ! liquid moss wetness proxy, at the threshold [0-1]
+      real(r8), parameter :: expect_scaler = fwet_moss_liq/test_vcmax_thresh_scaler ! exactly one [0-1]
+      real(r8) :: scaler                                          ! the scaler, evaluated before any marker is read [0-1]
 
       hlm_moss_vcmax_fwet_thresh = test_vcmax_thresh_scaler
-      this%patch%fwet_moss = fwet_moss
+      this%patch%fwet_moss_liq = fwet_moss_liq
 
-      call this%patch%UpdateMossWetnessScaler()
+      scaler = this%patch%MossWetnessScaler()
 
-      @assertEqual(marker_soil, this%patch%fwet_moss_soil, tolerance=tol)
-      @assertEqual(marker_canopy, this%patch%fwet_moss_canopy, tolerance=tol)
-      @assertEqual(expect_scaler, this%patch%moss_wetness_scaler, tolerance=tol)
+      @assertEqual(expect_scaler, scaler, tolerance=tol)
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_soil_tot, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
 
-    end subroutine UpdateMossWetnessScaler_ProxyAtThreshold_ReachesFullCapacity
+    end subroutine MossWetnessScaler_ProxyAtThreshold_ReachesFullCapacity
 
     @Test
-    subroutine UpdateMossWetnessScaler_ProxyAboveThreshold_HeldAtFullCapacity(this)
-      ! UpdateMossWetnessScaler must not carry moss past its full photosynthetic capacity
-      ! when the proxy is wetter than the wetness at which it performs fully.
+    subroutine MossWetnessScaler_ProxyAboveThreshold_HeldAtFullCapacity(this)
+      ! MossWetnessScaler must not carry moss past its full photosynthetic capacity
+      ! when the liquid proxy is wetter than the wetness at which it performs fully.
       !
-      ! The only one of the three scaler cases that has to grow into the clamp, so the
+      ! The only one of the three threshold cases that has to grow into the clamp, so the
       ! only one that catches its removal; the sibling sitting exactly at the threshold
       ! reads the same result whether the clamp is there or not.
       !
-      ! The soil and canopy ingredients are asserted to still hold their setUp markers:
-      ! this routine must leave both of them alone, and the restart and fusion callers
-      ! depend on that. The proxy is not asserted here, and does not need to be: it is the
-      ! quantity this routine reads, and that it survives the call is covered by the
-      ! UpdateMossFwet cases, which read the proxy back after the refresh call this
-      ! routine is reached from.
+      ! The four ingredients are asserted to still hold their setUp markers, which pins
+      ! that evaluating the scaler leaves every other member as seeded. The proxies are
+      ! not asserted here, and do not need to be: the liquid one is the quantity the
+      ! scaler reads, and that UpdateMossFwetLiq writes it correctly is covered by the
+      ! UpdateMossFwetLiq cases.
       class(TestMossFwet), intent(inout) :: this                    ! test object
-      real(r8), parameter :: fwet_moss = 0.625_r8                   ! moss wetness proxy [0-1]
-      real(r8), parameter :: expect_scaler = 1.0_r8                 ! the ratio overshoots and is clamped [0-1]
+      real(r8), parameter :: above_multiple = 2.5_r8                ! how many thresholds wet the proxy is [-]
+      real(r8), parameter :: fwet_moss_liq = above_multiple*test_vcmax_thresh_scaler ! liquid moss wetness proxy [0-1]
+      real(r8), parameter :: expect_scaler = 1.0_r8                 ! full capacity: above_multiple overshoots and is clamped [0-1]
+      real(r8) :: scaler                                          ! the scaler, evaluated before any marker is read [0-1]
 
       hlm_moss_vcmax_fwet_thresh = test_vcmax_thresh_scaler
-      this%patch%fwet_moss = fwet_moss
+      this%patch%fwet_moss_liq = fwet_moss_liq
 
-      call this%patch%UpdateMossWetnessScaler()
+      scaler = this%patch%MossWetnessScaler()
 
-      @assertEqual(marker_soil, this%patch%fwet_moss_soil, tolerance=tol)
-      @assertEqual(marker_canopy, this%patch%fwet_moss_canopy, tolerance=tol)
-      @assertEqual(expect_scaler, this%patch%moss_wetness_scaler, tolerance=tol)
+      @assertEqual(expect_scaler, scaler, tolerance=tol)
+      @assertEqual(marker_soil_liq, this%patch%fwet_moss_soil_liq, tolerance=tol)
+      @assertEqual(marker_soil_tot, this%patch%fwet_moss_soil_tot, tolerance=tol)
+      @assertEqual(marker_canopy_tot, this%patch%fwet_moss_canopy_tot, tolerance=tol)
+      @assertEqual(marker_canopy_liq, this%patch%fwet_moss_canopy_liq, tolerance=tol)
 
-    end subroutine UpdateMossWetnessScaler_ProxyAboveThreshold_HeldAtFullCapacity
+    end subroutine MossWetnessScaler_ProxyAboveThreshold_HeldAtFullCapacity
+
+    @Test
+    subroutine MossWetnessScaler_TotWetterThanLiq_FollowsLiquid(this)
+      ! MossWetnessScaler must derive the scaler from the liquid proxy, not the
+      ! total one, when the total proxy is the wetter of the two.
+      !
+      ! This is the configuration the model produces when part of the soil water is
+      ! frozen. Both proxies hold plausible in-range values, below the threshold, and each
+      ! gives a different scaler, so a scaler read from the wrong proxy lands on a value
+      ! that is physically sensible and only this assertion distinguishes it. In the
+      ! threshold cases the total proxy still holds its negative marker, which would also
+      ! catch the wrong proxy, but only through a nonsensical negative scaler; this case
+      ! pins the choice where both candidates look right. The twin is
+      ! MossWetnessScaler_LiqWetterThanTot_FollowsLiquid, which swaps the two
+      ! values. Same threshold as the threshold cases.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: fwet_moss_liq = 0.0625_r8              ! liquid moss wetness proxy [0-1]
+      real(r8), parameter :: fwet_moss_tot = 0.1875_r8              ! total-water moss wetness proxy [0-1]
+      real(r8), parameter :: expect_scaler = fwet_moss_liq/test_vcmax_thresh_scaler ! [0-1]
+
+      hlm_moss_vcmax_fwet_thresh = test_vcmax_thresh_scaler
+      this%patch%fwet_moss_liq = fwet_moss_liq
+      this%patch%fwet_moss_tot = fwet_moss_tot
+
+      @assertEqual(expect_scaler, this%patch%MossWetnessScaler(), tolerance=tol)
+
+    end subroutine MossWetnessScaler_TotWetterThanLiq_FollowsLiquid
+
+    @Test
+    subroutine MossWetnessScaler_LiqWetterThanTot_FollowsLiquid(this)
+      ! MossWetnessScaler must derive the scaler from the liquid proxy, not the
+      ! total one, when the liquid proxy is the wetter of the two.
+      !
+      ! This configuration cannot occur in the model, because liquid water is a part of
+      ! total water, so the liquid proxy never exceeds the total one. The test exists to
+      ! pin which proxy the scaler reads: a routine that took the wetter or the drier of
+      ! the two would pass the twin and fail here, or the reverse. The twin is
+      ! MossWetnessScaler_TotWetterThanLiq_FollowsLiquid, which swaps the
+      ! two values. Same threshold as the threshold cases.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: fwet_moss_liq = 0.1875_r8              ! liquid moss wetness proxy [0-1]
+      real(r8), parameter :: fwet_moss_tot = 0.0625_r8              ! total-water moss wetness proxy [0-1]
+      real(r8), parameter :: expect_scaler = fwet_moss_liq/test_vcmax_thresh_scaler ! [0-1]
+
+      hlm_moss_vcmax_fwet_thresh = test_vcmax_thresh_scaler
+      this%patch%fwet_moss_liq = fwet_moss_liq
+      this%patch%fwet_moss_tot = fwet_moss_tot
+
+      @assertEqual(expect_scaler, this%patch%MossWetnessScaler(), tolerance=tol)
+
+    end subroutine MossWetnessScaler_LiqWetterThanTot_FollowsLiquid
+
+    ! ======================================================================================
+    ! MossCO2FilmFactor
+    ! ======================================================================================
 
     @Test
     subroutine MossCO2FilmFactor_DryMoss_NoAttenuation(this)

@@ -157,8 +157,9 @@ MOSS_PFT_OVERRIDES = {
     #     because staying aligned with that branch is the point ---
     # The NVP branch's name for the moss PFT, kept verbatim.
     "fates_pftname": MOSS_PFT_NAME,
-    # Porada et al. (2013)-based moss photosynthetic capacity (grass is
-    # 86.0); harvested from the NVP branch.
+    # Moss photosynthetic capacity (grass is 86.0), harvested from the NVP
+    # branch. No source for 30.0 has been found; an earlier label
+    # attributing it to Porada et al. (2013) was unsupported.
     "fates_leaf_vcmax25top": 30.0,  # dims include fates_leafage_class too
     # How much self-shading between leaves reduces the canopy's light
     # interception. It multiplies the light-extinction coefficient: at
@@ -180,8 +181,9 @@ MOSS_PFT_OVERRIDES = {
     # branch's harvested moss value for each already equals the
     # arctic_c3_grass value the moss column is seeded from. Listed
     # anyway for completeness/parity with the NVP branch's column --
-    # not a moss-vs-grass difference (slatop's provenance is still
-    # Porada et al. 2013-based SLA, same source as vcmax25top above).
+    # not a moss-vs-grass difference. slatop has no moss-specific
+    # source: it is the grass value, and an earlier label attributing it
+    # to Porada et al. (2013) was unsupported.
     # fates_woody = 0 is also what routes moss through the non-woody
     # paths: live biomass to the live fuel pool, stem litter to leaf
     # fines, no treefall disturbance, dbh forced from leaf carbon.
