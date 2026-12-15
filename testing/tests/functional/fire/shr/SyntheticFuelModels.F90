@@ -7,14 +7,20 @@ module SyntheticFuelModels
   
   ! Fuel model numbers come from Scott and Burgen (2005) RMRS-GTR-153
 
-  integer, parameter, public, dimension(52) :: all_fuel_models = (/1, 2, 101, 102, 104,  &
+  ! Custom (user-defined) fuel models use indices 14-89, per Scott and Burgen (2005)
+  integer, parameter, public :: upland_fuel_model = 14  ! custom: upland boreal
+  integer, parameter, public :: lowland_fuel_model = 15 ! custom: lowland boreal
+
+  integer, parameter, public, dimension(54) :: all_fuel_models = (/1, 2, 101, 102, 104,  &
                                                       107, 121, 122, 3, 103, 105, 106,   &
                                                       108, 109, 123, 124, 4, 5, 6, 141,  &
                                                       142, 145, 147, 161, 164, 10, 7,    &
                                                       143, 144, 146, 148, 149, 162,      &
                                                       163, 8, 9, 181, 182, 183, 184,     &
                                                       185, 186, 187, 188, 189, 11, 12,   &
-                                                      13, 201, 202, 203, 204/)
+                                                      13, 201, 202, 203, 204,            &
+                                                      upland_fuel_model,                 &
+                                                      lowland_fuel_model/)
   
   integer,  parameter :: chunk_size = 10
   real(r8), parameter :: ustons_to_kg = 907.185_r8
@@ -405,6 +411,27 @@ module SyntheticFuelModels
     call this%AddFuelModel(fuel_model_index=204, carrier='SB', fuel_model_name='high load blowdown', &
       wind_adj_factor=0.45_r8, hr1_loading=5.3_r8, hr10_loading=3.5_r8, hr100_loading=5.3_r8,        &
       live_herb_loading=0.0_r8, live_woody_loading=0.0_r8, fuel_depth=2.7_r8)
+    
+    ! ------------------------------------------------------------------------------------
+    ! CUSTOM FUEL MODELS (indices 14-89)
+    !
+    ! PLACEHOLDER VALUES: the upland and lowland loadings below are illustrative only and
+    ! are NOT derived from data. Replace them with site measurements or literature values.
+    !
+    ! NOTE: in FATES only hr1 (-> dead leaves), hr10 (-> twigs), hr100 (-> small/large 
+    ! branches) and live_herb (-> live grass) loadings are used (see SetUpFuel). 
+    ! live_woody_loading, fuel_depth, and wind_adj_factor are not used.
+    ! ------------------------------------------------------------------------------------
+    
+    call this%AddFuelModel(fuel_model_index=upland_fuel_model, carrier='TU',             &
+      fuel_model_name='upland boreal',                                                   &
+      wind_adj_factor=0.33_r8, hr1_loading=0.2_r8, hr10_loading=0.9_r8, hr100_loading=1.5_r8, &
+      live_herb_loading=0.0_r8, live_woody_loading=0.9_r8, fuel_depth=0.5_r8)
+            
+    call this%AddFuelModel(fuel_model_index=lowland_fuel_model, carrier='TL',            &
+      fuel_model_name='lowland boreal',                                                  &
+      wind_adj_factor=0.33_r8, hr1_loading=0.2_r8, hr10_loading=0.9_r8, hr100_loading=1.5_r8, &
+      live_herb_loading=0.0_r8, live_woody_loading=0.9_r8, fuel_depth=0.5_r8)
       
     end subroutine GetFuelModels
   

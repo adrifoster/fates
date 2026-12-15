@@ -90,6 +90,7 @@ class FuelTest(FunctionalTest):
             "trunks",
             "dead leaves",
             "live grass",
+            "moss",
         ]
         colors = [
             "darksalmon",
@@ -98,6 +99,7 @@ class FuelTest(FunctionalTest):
             "black",
             "moccasin",
             "yellowgreen",
+            "darkolivegreen",
         ]
         fuel_models = [str(f) for f in fuel_dat.fuel_model.values]
 

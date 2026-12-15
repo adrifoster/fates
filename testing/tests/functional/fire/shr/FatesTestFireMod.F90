@@ -25,10 +25,13 @@ module FatesTestFireMod
 
     !=====================================================================================
 
-    subroutine SetUpFuel(fuel, fuel_model_array, fuel_model_index, fuel_name, fuel_carrier)
+    subroutine SetUpFuel(fuel, fuel_model_array, fuel_model_index, fuel_name, fuel_carrier, &
+        moss_litter)
       !
       ! DESCRIPTION:
       ! Sets up fuel loading
+      ! Scott & Burgan fuel models have no moss, so moss loading is an optional input 
+      ! (default 0)
       !
     
       ! ARGUMENTS:
@@ -37,6 +40,7 @@ module FatesTestFireMod
       integer,                       intent(in)    :: fuel_model_index ! fuel model index
       character(len=100),            intent(out)   :: fuel_name        ! name of fuel model
       character(len=2),              intent(out)   :: fuel_carrier     ! fuel carrier for fuel model
+      real(r8), optional,            intent(in)    :: moss_litter      ! moss loading [kgC/m2]
       
       ! LOCALS:
       integer  :: i                   ! position of fuel model in array
@@ -45,6 +49,7 @@ module FatesTestFireMod
       real(r8) :: small_branch_litter ! small branch litter [kg/m2]
       real(r8) :: large_branch_litter ! large branch litter [kg/m2]
       real(r8) :: grass_litter        ! grass litter [kg/m2]
+      real(r8) :: moss                ! moss [kg/m2]
       
 
       ! get fuel model position in array
@@ -65,8 +70,11 @@ module FatesTestFireMod
       fuel_name = fuel_model_array%fuel_models(i)%fuel_model_name
       fuel_carrier = fuel_model_array%fuel_models(i)%carrier
       
+      moss = 0.0_r8
+      if (present(moss_litter)) moss = moss_litter
+      
       call fuel%UpdateLoading(leaf_litter, twig_litter, small_branch_litter,    &
-        large_branch_litter, 0.0_r8, grass_litter)
+        large_branch_litter, 0.0_r8, grass_litter, moss)
       
     end subroutine SetUpFuel
 
@@ -261,7 +269,7 @@ module FatesTestFireMod
 
       ! write out data
       call WriteVar(ncid, timeID, time_index)
-      call WriteVar(ncid, litterID, (/1, 2, 3, 4, 5, 6/))
+      call WriteVar(ncid, litterID, (/(i, i = 1, num_fuel_classes)/))
       call WriteVar(ncid, modID, fuel_models(:))
       call WriteVar(ncid, cID, carriers(:))
       call WriteVar(ncid, tempID, temp_degC(:))
