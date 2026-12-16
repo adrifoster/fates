@@ -6,6 +6,8 @@ add_subdirectory(tests/functional/fire/fuel fates_fuel_ftest)
 add_subdirectory(tests/functional/fire/ros fates_ros_ftest)
 add_subdirectory(tests/functional/patch fates_patch_ftest)
 add_subdirectory(tests/functional/fire/mortality fates_firemort_ftest)
+add_subdirectory(tests/functional/fire/moss fates_mossfire_ftest)
+add_subdirectory(tests/functional/moss_photosynthesis fates_mosspsn_ftest)
 
 ## Unit tests
 add_subdirectory(tests/unit/fire_weather_test fates_fire_weather_utest)
