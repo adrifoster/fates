@@ -754,7 +754,7 @@ contains
 
     integer, intent(in) :: ipft ! plant functional type index
 
-    is_trs_tree = prt_params%vascular(ipft) == itrue .and. &
+    is_trs_tree = prt_params%woody(ipft) == itrue .and. &
          prt_params%allom_dbh_maxheight(ipft) > min_max_dbh_for_trees
 
   end function is_trs_tree
@@ -782,7 +782,7 @@ contains
 
     integer, intent(in) :: ipft ! plant functional type index
 
-    is_trs_nontree = prt_params%vascular(ipft) == ifalse .or. &
+    is_trs_nontree = prt_params%woody(ipft) == ifalse .or. &
          prt_params%allom_dbh_maxheight(ipft) < min_max_dbh_for_trees
 
   end function is_trs_nontree
