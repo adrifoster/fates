@@ -48,7 +48,6 @@ module PRTAllometricCarbonMod
   use FatesConstantsMod   , only : TRS_regeneration        
   use FatesConstantsMod   , only : default_regeneration
   use FatesConstantsMod   , only : TRS_no_seedling_dyn
-  use FatesConstantsMod   , only : min_max_dbh_for_trees
   use FatesIntegratorsMod , only : RKF45
   use FatesIntegratorsMod , only : Euler
   use FatesConstantsMod   , only : calloc_abs_error
@@ -1098,7 +1097,7 @@ module PRTAllometricCarbonMod
         ! is less than 15 cm. A non-vascular plant's dbh is its mat height, not a stem diameter, so it is never a tree.
         
         if ( hlm_regeneration_model == default_regeneration .or. &
-             prt_params%allom_dbh_maxheight(ipft) < min_max_dbh_for_trees ) then
+             is_trs_nontree(ipft) ) then
 
            ! TRS is only for tree pfts
            ! Calculate fraction of carbon going towards reproduction
