@@ -62,8 +62,8 @@ module test_MossPrtPhase3
 
   ! A parameterized test case cannot share a module with a plain TestCase, and the
   ! parameter-file check below must share this module's setUp and its
-  ! globals_initialized guard. So every test here is parameterized: the phase 3 test
-  ! runs over phase3Cases, and the parameter-file check over fileSettingsCase, a list
+  ! globals_initialized guard. So every test here is parameterized: the phase 3 tests
+  ! run over phase3Cases and trsCase, and the parameter-file check over fileSettingsCase, a list
   ! of one case whose phase 3 values are unused. Once a module's test case is
   ! parameterized, pFUnit 4.8 builds every @Test in it with a test parameter, and one
   ! without testParameters= fails to compile (the generated makeCustomTest call lacks
