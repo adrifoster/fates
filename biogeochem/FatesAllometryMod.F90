@@ -783,7 +783,7 @@ contains
     integer, intent(in) :: ipft ! plant functional type index
 
     is_trs_nontree = prt_params%vascular(ipft) == ifalse .or. &
-         prt_params%allom_dbh_maxheight(ipft) <= min_max_dbh_for_trees
+         prt_params%allom_dbh_maxheight(ipft) < min_max_dbh_for_trees
 
   end function is_trs_nontree
 
