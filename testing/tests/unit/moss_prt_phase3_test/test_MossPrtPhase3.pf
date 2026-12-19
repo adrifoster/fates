@@ -10,6 +10,10 @@ module test_MossPrtPhase3
   !   their derivatives are zero; and reproduction takes seed_alloc_mature of the growth
   !   carbon. Phase 3 is called alone: phases 1 and 2 are not run.
   !
+  !   Every case runs under FATES's default regeneration model except one, which runs
+  !   phase 3 under the tree recruitment scheme (TRS) to check that a moss cohort still
+  !   takes the default reproductive allocation there.
+  !
   !   Parameters are read from parameter_files/fates_params_moss.json, whose path CMake
   !   passes in as FATES_MOSS_PARAM_FILE, and the moss column is then overridden in
   !   memory. The file on disk is not changed.
@@ -18,6 +22,9 @@ module test_MossPrtPhase3
   use FatesConstantsMod,           only : ifalse
   use FatesConstantsMod,           only : ievergreen
   use FatesConstantsMod,           only : leaves_on
+  use FatesConstantsMod,           only : default_regeneration
+  use FatesConstantsMod,           only : TRS_regeneration
+  use FatesConstantsMod,           only : min_max_dbh_for_trees
   use FatesCohortMod,              only : fates_cohort_type
   use FatesFactoryMod,             only : InitializeGlobals
   use FatesFactoryMod,             only : CohortFactory
@@ -25,6 +32,7 @@ module test_MossPrtPhase3
   use FatesInterfaceTypesMod,      only : hlm_use_planthydro
   use FatesInterfaceTypesMod,      only : hlm_use_sp
   use FatesInterfaceTypesMod,      only : nleafage
+  use FatesInterfaceTypesMod,      only : hlm_regeneration_model
   use EDParamsMod,                 only : nclmax
   use PRTParametersMod,            only : prt_params
   use PRTGenericMod,               only : SetState
@@ -65,6 +73,7 @@ module test_MossPrtPhase3
      type(fates_cohort_type), pointer :: cohort => null() ! the moss cohort under test
      integer :: moss_pft                                  ! index of the moss column
      type(Phase3Case) :: phase3_case                      ! the case this instance runs
+     integer :: regeneration_model_on_entry               ! hlm_regeneration_model as setUp found it
    contains
      procedure :: setUp
      procedure :: tearDown
@@ -217,6 +226,23 @@ contains
 
   ! ------------------------------------------------------------------------------------
 
+  function trsCase() result(params)
+    !
+    ! The single case the tree recruitment scheme test runs under: dbh 2 cm, leaf 5e-4
+    ! kgC, gain 1e-4 kgC (20% of leaf), reproduction starting at zero.
+    !
+    type(Phase3Case), allocatable :: params(:) ! [1:1]
+
+    allocate(params(1))
+    params(1)%label = 'treeRecruitmentScheme'
+    params(1)%dbh_start = dbh_typical
+    params(1)%gain = gain_moderate
+    params(1)%repro_start = 0.0_r8
+
+  end function trsCase
+
+  ! ------------------------------------------------------------------------------------
+
   function toString(this) result(string)
     class(Phase3Case), intent(in) :: this
     character(:), allocatable :: string
@@ -241,6 +267,11 @@ contains
        call InitializeGlobals(step_size)
        globals_initialized = .true.
     end if
+
+    ! Every case runs under the default regeneration model unless it sets another itself;
+    ! tearDown puts back the value found here.
+    this%regeneration_model_on_entry = hlm_regeneration_model
+    hlm_regeneration_model = default_regeneration
 
     ! The moss column is the one non-vascular PFT in the file
     n_moss = count(prt_params%vascular(:) == ifalse)
@@ -269,6 +300,8 @@ contains
        call this%cohort%FreeMemory()
        deallocate(this%cohort)
     end if
+
+    hlm_regeneration_model = this%regeneration_model_on_entry
 
   end subroutine tearDown
 
@@ -356,6 +389,74 @@ contains
     @assertEqual(gain, this%cohort%prt%ode_opt_step, message="Euler step width (full gain means one accepted step)")
 
   end subroutine test_phase3_mossCohort_splitsAndStaysOnIdentity
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test(testParameters={trsCase()})
+  subroutine test_phase3_mossCohortUnderTrs_takesDefaultReproShare(this)
+    ! Under the tree recruitment scheme, phase 3 must give a moss cohort the default
+    ! reproductive allocation, because a non-vascular PFT's dbh is its mat height rather
+    ! than a stem diameter, so the scheme must not treat it as a tree.
+    !
+    ! Same cohort and calls as test_phase3_mossCohort_splitsAndStaysOnIdentity, with
+    ! hlm_regeneration_model set to TRS_regeneration. The moss column's dbh at maximum
+    ! height is above min_max_dbh_for_trees (the precondition checks it), so a
+    ! classification by size alone would route moss to the TRS tree allocation, where
+    ! its seed_alloc of zero gives reproduction nothing. The default allocation gives
+    ! reproduction seed_alloc_mature of the gain. TRS_no_seedling_dyn is not run: the
+    ! reproductive allocation treats the two TRS models alike.
+    class(TestMossPrtPhase3), intent(inout) :: this
+
+    real(r8) :: dbh_start        ! dbh before the call [cm]
+    real(r8) :: gain             ! carbon balance handed to phase 3 [kgC]
+    real(r8) :: repro_start      ! reproductive carbon before the call [kgC]
+    real(r8) :: can_lai(nclmax)  ! canopy-layer LAI the factory needs [m2/m2]
+    real(r8) :: leaf_start       ! leaf carbon before the call [kgC]
+    real(r8) :: repro_end        ! reproductive carbon after the call [kgC]
+    real(r8) :: expected         ! expected value of the quantity asserted next
+    real(r8) :: actual           ! actual value of the quantity asserted next
+    integer  :: iage             ! leaf age class
+
+    dbh_start = this%phase3_case%dbh_start
+    gain = this%phase3_case%gain
+    repro_start = this%phase3_case%repro_start
+
+    @assertGreaterThan(prt_params%allom_dbh_maxheight(this%moss_pft), min_max_dbh_for_trees, message="precondition: moss dbh at maximum height above the TRS tree threshold")
+
+    hlm_regeneration_model = TRS_regeneration
+
+    can_lai(:) = 0.0_r8
+    allocate(this%cohort)
+    call CohortFactory(this%cohort, this%moss_pft, can_lai, dbh=dbh_start, number=1.0_r8, &
+         status=leaves_on, canopy_trim=1.0_r8)
+
+    ! Put the cohort exactly on the identity, independently of what the factory computed
+    leaf_start = leaf_per_dbh*dbh_start
+    call SetState(this%cohort%prt, leaf_organ, carbon12_element, leaf_start, 1)
+    do iage = 2, nleafage
+       call SetState(this%cohort%prt, leaf_organ, carbon12_element, 0.0_r8, iage)
+    end do
+    call SetState(this%cohort%prt, fnrt_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, sapw_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, store_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, struct_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, repro_organ, carbon12_element, repro_start)
+    this%cohort%dbh = dbh_start
+    this%cohort%canopy_trim = 1.0_r8
+    this%cohort%efleaf_coh = 1.0_r8
+    this%cohort%status_coh = leaves_on
+    this%cohort%npp_acc = gain
+
+    call this%cohort%prt%DailyPRT(phase=3)
+
+    repro_end = this%cohort%prt%GetState(repro_organ, carbon12_element)
+
+    ! Reproduction takes the default share of the gain
+    expected = repro_share_expected*gain
+    actual = repro_end - repro_start
+    @assertEqual(expected, actual, tolerance=rel_tol_increment*expected, message="reproduction increment under TRS")
+
+  end subroutine test_phase3_mossCohortUnderTrs_takesDefaultReproShare
 
   ! ------------------------------------------------------------------------------------
 
