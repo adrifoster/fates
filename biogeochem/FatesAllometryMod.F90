@@ -92,6 +92,8 @@ module FatesAllometryMod
   use FatesConstantsMod, only : calloc_abs_error
   use FatesConstantsMod, only : fates_unset_r8
   use FatesConstantsMod, only : itrue
+  use FatesConstantsMod, only : ifalse
+  use FatesConstantsMod, only : min_max_dbh_for_trees
   use FatesConstantsMod, only : nearzero
   use FatesConstantsMod, only : pi_const
   use shr_log_mod      , only : errMsg => shr_log_errMsg
@@ -736,14 +738,24 @@ contains
   pure logical function is_trs_tree(ipft)
 
     !--------------------------------------------------------------------------------
-    ! Whether the tree recruitment scheme (TRS) treats this PFT as a tree.
+    ! Whether the tree recruitment scheme (TRS) treats this PFT as a tree, i.e., whether
+    ! it takes the TRS branch where the regeneration model is one of the TRS models.
     !
-    ! Placeholder: the body is not yet implemented and always returns .false.
+    ! A PFT is a TRS tree if it is vascular and its dbh at maximum height is greater
+    ! than min_max_dbh_for_trees. A non-vascular PFT is never a tree: its dbh is its
+    ! mat height, not a stem diameter, so its maximum dbh says nothing about whether
+    ! it is a tree. A vascular PFT whose maximum dbh equals the threshold exactly is
+    ! neither a tree nor a non-tree (see is_trs_nontree).
+    !
+    ! This tests the PFT only. Each caller keeps its own regeneration-model clause,
+    ! because the set of regeneration models that leads to the TRS branch differs
+    ! from one call site to another.
     !--------------------------------------------------------------------------------
 
     integer, intent(in) :: ipft ! plant functional type index
 
-    is_trs_tree = .false.
+    is_trs_tree = prt_params%vascular(ipft) == itrue .and. &
+         prt_params%allom_dbh_maxheight(ipft) > min_max_dbh_for_trees
 
   end function is_trs_tree
 
@@ -753,14 +765,25 @@ contains
 
     !--------------------------------------------------------------------------------
     ! Whether the tree recruitment scheme (TRS) treats this PFT as a non-tree, i.e.,
-    ! one that takes FATES's default regeneration.
+    ! whether it takes FATES's default regeneration branch even where the
+    ! regeneration model is one of the TRS models.
     !
-    ! Placeholder: the body is not yet implemented and always returns .false.
+    ! A PFT is a TRS non-tree if it is non-vascular, or if its dbh at maximum height
+    ! is less than min_max_dbh_for_trees (a shrub or grass). A non-vascular PFT is
+    ! always a non-tree: its dbh is its mat height, not a stem diameter, so its
+    ! maximum dbh says nothing about whether it is a tree. A vascular PFT whose
+    ! maximum dbh equals the threshold exactly is neither a tree nor a non-tree (see
+    ! is_trs_tree).
+    !
+    ! This tests the PFT only. Each caller keeps its own regeneration-model clause,
+    ! because the set of regeneration models that leads to the default branch differs
+    ! from one call site to another.
     !--------------------------------------------------------------------------------
 
     integer, intent(in) :: ipft ! plant functional type index
 
-    is_trs_nontree = .false.
+    is_trs_nontree = prt_params%vascular(ipft) == ifalse .or. &
+         prt_params%allom_dbh_maxheight(ipft) < min_max_dbh_for_trees
 
   end function is_trs_nontree
 

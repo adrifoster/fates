@@ -29,7 +29,6 @@ module EDPhysiologyMod
   use FatesConstantsMod, only    : default_regeneration
   use FatesConstantsMod, only    : TRS_regeneration
   use FatesConstantsMod, only    : TRS_no_seedling_dyn
-  use FatesConstantsMod, only    : min_max_dbh_for_trees
   use FatesConstantsMod, only    : megajoules_per_joule
   use FatesConstantsMod, only    : mpa_per_mm_suction
   use FatesConstantsMod, only    : g_per_kg
@@ -115,6 +114,8 @@ module EDPhysiologyMod
   use FatesAllometryMod  , only : bbgw_allom
   use FatesAllometryMod  , only : carea_allom
   use FatesAllometryMod  , only : CheckIntegratedAllometries
+  use FatesAllometryMod  , only : is_trs_tree
+  use FatesAllometryMod  , only : is_trs_nontree
   use FatesAllometryMod, only : set_root_fraction
   use EDCanopyStructureMod, only : CanopyLayerCrownArea
   use FatesMossGrowthMod , only : MossRecruitCap
@@ -2186,7 +2187,7 @@ contains
 
                 ! If we are using the Tree Recruitment Scheme (TRS) with or w/o seedling dynamics
                 if ( any(hlm_regeneration_model == [TRS_regeneration, TRS_no_seedling_dyn]) .and. &
-                     prt_params%allom_dbh_maxheight(pft) > min_max_dbh_for_trees) then
+                     is_trs_tree(pft)) then
 
                    ! Send a fraction of reproductive carbon to litter to account for
                    ! non-seed reproductive carbon (e.g. flowers, fruit, etc.)
@@ -2274,10 +2275,10 @@ contains
     !=====================================================================================
     do pft = 1,numpft
 
-       ! If the TRS is switched off or the pft can't get big enough to be considered a tree
+       ! If the TRS is switched off or the pft is not a tree (it is non-vascular or can't get big enough to be considered a tree)
        ! then use FATES default regeneration.
        if ( hlm_regeneration_model == default_regeneration .or. &
-            prt_params%allom_dbh_maxheight(pft) < min_max_dbh_for_trees ) then
+            is_trs_nontree(pft) ) then
 
           ! Default seed decay (TRS is off)
           litt%seed_decay(pft) = litt%seed(pft) * &
@@ -2289,7 +2290,7 @@ contains
        ! to the seed decay flux. This was added to litt%seed_decay in the previously called SeedIn
        ! subroutine
        if ( any(hlm_regeneration_model == [TRS_regeneration, TRS_no_seedling_dyn]) .and. &
-            prt_params%allom_dbh_maxheight(pft) > min_max_dbh_for_trees ) then
+            is_trs_tree(pft) ) then
 
           litt%seed_decay(pft) = litt%seed_decay(pft) + &! From non-seed reproductive biomass (added in
                ! in the SeedIn subroutine.
@@ -2301,7 +2302,7 @@ contains
        ! If the TRS is switched on with seedling dynamics (hlm_regeneration_model = 2)
        ! then calculate seedling mortality.
        if_trs_germ_decay: if ( hlm_regeneration_model == TRS_regeneration .and. &
-            prt_params%allom_dbh_maxheight(pft) > min_max_dbh_for_trees ) then
+            is_trs_tree(pft) ) then
 
           !----------------------------------------------------------------------
           ! Seedling mortality (flux from seedling pool to litter)
@@ -2407,7 +2408,7 @@ contains
        ! to germination
        if_tfs_or_def: if ( hlm_regeneration_model == default_regeneration .or. &
             hlm_regeneration_model == TRS_no_seedling_dyn .or. &
-            prt_params%allom_dbh_maxheight(pft) < min_max_dbh_for_trees ) then
+            is_trs_nontree(pft) ) then
 
           litt%seed_germ_in(pft) =  min(litt%seed(pft) * EDPftvarcon_inst%germination_rate(pft), &
                max_germination)*years_per_day
@@ -2415,7 +2416,7 @@ contains
           ! If TRS seedling dynamics is switched on we calculate seedling emergence (i.e. germination)
           ! as a pft-specific function of understory light and soil moisture.
        else if ( hlm_regeneration_model == TRS_regeneration .and. &
-            prt_params%allom_dbh_maxheight(pft) > min_max_dbh_for_trees ) then
+            is_trs_tree(pft) ) then
 
           ! Step 1. Calculate how germination rate is modified by understory light
           ! This applies to photoblastic germinators (e.g. many tropical pioneers)
@@ -2663,14 +2664,14 @@ contains
                   ! is everything in the seed_germ pool.
                   if (hlm_regeneration_model == default_regeneration .or.          &
                      hlm_regeneration_model == TRS_no_seedling_dyn .or.            &
-                     prt_params%allom_dbh_maxheight(ft) < min_max_dbh_for_trees) then
+                     is_trs_nontree(ft)) then
 
                      mass_avail = currentPatch%area * currentPatch%litter(el)%seed_germ(ft)
 
                      ! If TRS seedling dynamics is on then calculate the available mass to make new recruits
                      ! as a pft-specific function of light and soil moisture in the seedling layer.
                   else if (hlm_regeneration_model == TRS_regeneration .and.        &
-                     prt_params%allom_dbh_maxheight(ft) > min_max_dbh_for_trees) then
+                     is_trs_tree(ft)) then
 
                      sdlng2sap_par = currentPatch%sdlng2sap_par%GetMean()*     &
                         sec_per_day*megajoules_per_joule

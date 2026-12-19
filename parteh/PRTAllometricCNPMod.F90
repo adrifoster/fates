@@ -38,6 +38,8 @@ module PRTAllometricCNPMod
   use FatesAllometryMod   , only : bagw_allom
   use FatesAllometryMod   , only : h_allom
   use FatesAllometryMod   , only : CheckIntegratedAllometries
+  use FatesAllometryMod   , only : is_trs_tree
+  use FatesAllometryMod   , only : is_trs_nontree
 
   use FatesGlobals        , only : endrun => fates_endrun
   use FatesGlobals        , only : fates_log
@@ -62,7 +64,6 @@ module PRTAllometricCNPMod
   use FatesConstantsMod   , only : TRS_regeneration
   use FatesConstantsMod   , only : default_regeneration
   use FatesConstantsMod   , only : TRS_no_seedling_dyn
-  use FatesConstantsMod   , only : min_max_dbh_for_trees
   use FatesConstantsMod   , only : ievergreen
   use PRTParametersMod    , only : prt_params
   use FatesConstantsMod   , only : leaves_on,leaves_off
@@ -1491,13 +1492,13 @@ contains
     ! so its mask is set differently.  We (inefficiently) just included
     ! reproduction in the previous loop, but oh well, we over-write now.
 
-    ! If the TRS is switched off, or if the plant is a shrub or grass
+    ! If the TRS is switched off, or if the plant is a shrub, grass, or non-vascular plant
     ! then we use FATES's default reproductive allocation.
     ! We designate a plant a shrub or grass if its dbh at maximum height
-    ! is less than 15 cm
+    ! is less than 15 cm. A non-vascular plant's dbh is its mat height, not a stem diameter, so it is never a tree.
 
     if ( hlm_regeneration_model == default_regeneration .or. &
-         prt_params%allom_dbh_maxheight(ipft) < min_max_dbh_for_trees ) then
+         is_trs_nontree(ipft) ) then
 
        if (dbh <= prt_params%dbh_repro_threshold(ipft)) then
           repro_c_frac = prt_params%seed_alloc(ipft)
@@ -1509,7 +1510,7 @@ contains
     ! a pft-specific function of dbh. This allows for the representation of different
     ! reproductive schedules (Wenk and Falster, 2015)
     else if ( any(hlm_regeneration_model == [TRS_regeneration, TRS_no_seedling_dyn]) .and. &
-                  prt_params%allom_dbh_maxheight(ipft) > min_max_dbh_for_trees ) then
+                  is_trs_tree(ipft) ) then
 
        repro_c_frac = prt_params%seed_alloc(ipft) * &
        (exp(prt_params%repro_alloc_b(ipft) + prt_params%repro_alloc_a(ipft)*dbh*mm_per_cm) / &
@@ -2351,7 +2352,7 @@ contains
 
            ! If the TRS is switched off then we use FATES's default reproductive allocation.
            if ( hlm_regeneration_model == default_regeneration .or. &
-                prt_params%allom_dbh_maxheight(ipft) < min_max_dbh_for_trees ) then ! The Tree Recruitment Scheme
+                is_trs_nontree(ipft) ) then ! The Tree Recruitment Scheme
                                                                              ! is only for trees
               if (dbh <= prt_params%dbh_repro_threshold(ipft)) then
                  repro_fraction = prt_params%seed_alloc(ipft)
@@ -2363,7 +2364,7 @@ contains
            ! a pft-specific function of dbh. This allows for the representation of different
            ! reproductive schedules (Wenk and Falster, 2015)
            else if ( any(hlm_regeneration_model == [TRS_regeneration, TRS_no_seedling_dyn]) .and. &
-                     prt_params%allom_dbh_maxheight(ipft) > min_max_dbh_for_trees ) then
+                     is_trs_tree(ipft) ) then
 
               repro_fraction = prt_params%seed_alloc(ipft) * &
               (exp(prt_params%repro_alloc_b(ipft) + prt_params%repro_alloc_a(ipft)*dbh*mm_per_cm) / &
@@ -2487,7 +2488,7 @@ contains
 
         ! If the TRS is switched off then we use FATES's default reproductive allocation.
         if ( hlm_regeneration_model == default_regeneration .or. &
-             prt_params%allom_dbh_maxheight(ipft) < min_max_dbh_for_trees ) then ! The Tree Recruitment Scheme
+             is_trs_nontree(ipft) ) then ! The Tree Recruitment Scheme
                                                                                  ! is only for trees
            if (dbh <= prt_params%dbh_repro_threshold(ipft)) then
               repro_c_frac = prt_params%seed_alloc(ipft)
@@ -2499,7 +2500,7 @@ contains
         ! a pft-specific function of dbh. This allows for the representation of different
         ! reproductive schedules (Wenk and Falster, 2015)
         else if ( any(hlm_regeneration_model == [TRS_regeneration, TRS_no_seedling_dyn]) .and. &
-                  prt_params%allom_dbh_maxheight(ipft) > min_max_dbh_for_trees ) then
+                  is_trs_tree(ipft) ) then
 
            repro_c_frac = prt_params%seed_alloc(ipft) * &
            (exp(prt_params%repro_alloc_b(ipft) + prt_params%repro_alloc_a(ipft)*dbh*mm_per_cm) / &
