@@ -112,6 +112,8 @@ module FatesAllometryMod
   public :: bleaf         ! Generic actual leaf biomass wrapper
   public :: dbh_from_bleaf ! Inverse of bleaf: plant diameter from leaf biomass
   public :: storage_fraction_of_target ! storage as fraction of leaf biomass
+  public :: is_trs_tree    ! Is the PFT a tree under the tree recruitment scheme?
+  public :: is_trs_nontree ! Is the PFT a non-tree under the tree recruitment scheme?
   public :: bsap_allom    ! Generic sapwood wrapper
   public :: bbgw_allom    ! Generic coarse root wrapper
   public :: bfineroot     ! Generic actual fine root biomass wrapper
@@ -728,6 +730,39 @@ contains
     frac = max(0._r8, c_store / max( c_store_target, nearzero) )
 
   end subroutine storage_fraction_of_target
+
+  ! =====================================================================================
+
+  pure logical function is_trs_tree(ipft)
+
+    !--------------------------------------------------------------------------------
+    ! Whether the tree recruitment scheme (TRS) treats this PFT as a tree.
+    !
+    ! Placeholder: the body is not yet implemented and always returns .false.
+    !--------------------------------------------------------------------------------
+
+    integer, intent(in) :: ipft ! plant functional type index
+
+    is_trs_tree = .false.
+
+  end function is_trs_tree
+
+  ! =====================================================================================
+
+  pure logical function is_trs_nontree(ipft)
+
+    !--------------------------------------------------------------------------------
+    ! Whether the tree recruitment scheme (TRS) treats this PFT as a non-tree, i.e.,
+    ! one that takes FATES's default regeneration.
+    !
+    ! Placeholder: the body is not yet implemented and always returns .false.
+    !--------------------------------------------------------------------------------
+
+    integer, intent(in) :: ipft ! plant functional type index
+
+    is_trs_nontree = .false.
+
+  end function is_trs_nontree
 
   ! =====================================================================================
 
