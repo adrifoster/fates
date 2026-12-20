@@ -951,6 +951,7 @@ contains
     use FatesInterfaceTypesMod, only : hlm_use_inventory_init
     use FatesInterfaceTypesMod, only : hlm_use_nocomp
     use FatesInterfaceTypesMod, only : hlm_use_moss
+    use FatesInterfaceTypesMod, only : hlm_use_planthydro
     use EDParamsMod        , only : max_nocomp_pfts_by_landuse, maxpatches_by_landuse
     use FatesConstantsMod  , only : n_landuse_cats
 
@@ -1024,6 +1025,26 @@ contains
      if ( hlm_parteh_mode == prt_cnp_flex_allom_hyp .and. &
           any(prt_params%vascular(1:npft) == ifalse) ) then
         call endrun(msg='Non-vascular (moss) PFTs require hlm_parteh_mode = prt_carbon_allom_hyp', &
+             additional_msg=errMsg(sourcefile, __LINE__))
+     end if
+
+     ! Moss dbh is mat height, not a stem diameter. Inventory initialization would store
+     ! an inventory's tree diameters as moss dbh, so it is refused with moss on.
+     if ( hlm_use_moss == itrue .and. hlm_use_inventory_init == itrue ) then
+        write(fates_log(),*) 'Moss cannot be used with inventory initialization: an inventory''s tree'
+        write(fates_log(),*) 'diameters would be stored as moss dbh, which is mat height.'
+        write(fates_log(),*) 'hlm_use_moss: ',hlm_use_moss,' hlm_use_inventory_init: ',hlm_use_inventory_init
+        call endrun(msg='Moss (hlm_use_moss) is incompatible with inventory initialization (hlm_use_inventory_init)', &
+             additional_msg=errMsg(sourcefile, __LINE__))
+     end if
+
+     ! Plant hydraulics reads moss sapwood area and rooting depth from moss dbh, which is
+     ! mat height, as if it were a stem diameter, so it is refused with moss on.
+     if ( hlm_use_moss == itrue .and. hlm_use_planthydro == itrue ) then
+        write(fates_log(),*) 'Moss cannot be used with plant hydraulics: plant hydraulics would read'
+        write(fates_log(),*) 'moss sapwood area and rooting depth from mat height as if it were a stem diameter.'
+        write(fates_log(),*) 'hlm_use_moss: ',hlm_use_moss,' hlm_use_planthydro: ',hlm_use_planthydro
+        call endrun(msg='Moss (hlm_use_moss) is incompatible with plant hydraulics (hlm_use_planthydro)', &
              additional_msg=errMsg(sourcefile, __LINE__))
      end if
 

@@ -5,6 +5,7 @@ module PRTInitParamsFatesMod
 
   use FatesConstantsMod, only : r8 => fates_r8
   use FatesConstantsMod, only : itrue
+  use FatesConstantsMod, only : ifalse
   use FatesConstantsMod, only : nearzero
   use FatesConstantsMod, only : years_per_day
   use FatesInterfaceTypesMod, only : hlm_parteh_mode
@@ -553,6 +554,7 @@ contains
                                 !    the run.
      real(r8) :: height_crit    ! Critical height where crown depth equals height
      real(r8) :: height_max     ! Maximum height attainable by PFT.
+     real(r8) :: recruit_dbh    ! dbh of a new recruit of a non-vascular (moss) PFT [cm]
 
 
 
@@ -1315,6 +1317,28 @@ contains
         write(fates_log(),*) 'One or more parameter errors found. Aborting.'
         call endrun(msg=errMsg(sourcefile, __LINE__))
      end if
+
+     ! A moss cohort's dbh is mat height, so a moss PFT's reproduction threshold is a mat
+     ! height. A threshold at or above the dbh of a new recruit would leave the recruit
+     ! immature, putting none of its growth into reproduction until it outgrew the
+     ! threshold. The recruit dbh comes from h2d_allom rather than from 100 times the
+     ! recruit height so that this check stays right if the moss height allometry changes.
+     ! It runs after the checks above, so the height allometry it uses has passed them.
+     do ipft = 1,npft
+        if ( prt_params%vascular(ipft) /= ifalse ) cycle
+        call h2d_allom(EDPftvarcon_inst%hgt_min(ipft), ipft, recruit_dbh)
+        if ( .not. prt_params%dbh_repro_threshold(ipft) < recruit_dbh ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_recruit_seed_dbh_repro_threshold'
+           write(fates_log(),*) 'below the dbh of a new recruit (the mat height, in cm, of a recruit of'
+           write(fates_log(),*) 'height fates_recruit_height_min), or a new recruit would put none of its'
+           write(fates_log(),*) 'growth into reproduction.'
+           write(fates_log(),*) 'pft number: ',ipft
+           write(fates_log(),*) 'fates_recruit_seed_dbh_repro_threshold: ',prt_params%dbh_repro_threshold(ipft),' [cm]'
+           write(fates_log(),*) 'recruit dbh: ',recruit_dbh,' [cm]'
+           call endrun(msg='Non-vascular (moss) PFTs require fates_recruit_seed_dbh_repro_threshold below the recruit dbh', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+     end do
 
      return
    end subroutine PRTCheckParams
