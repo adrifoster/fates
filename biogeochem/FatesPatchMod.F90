@@ -1097,7 +1097,7 @@ module FatesPatchMod
       ! ARGUMENTS:
       class(fates_patch_type), intent(in) :: this  ! patch
 
-      MossFilmWetness = this%fwet_moss_tot
+      MossFilmWetness = this%fwet_moss_canopy_tot
 
     end function MossFilmWetness
 
