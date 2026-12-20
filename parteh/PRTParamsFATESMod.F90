@@ -1327,7 +1327,7 @@ contains
      do ipft = 1,npft
         if ( prt_params%vascular(ipft) /= ifalse ) cycle
         call h2d_allom(EDPftvarcon_inst%hgt_min(ipft), ipft, recruit_dbh)
-        if ( .not. prt_params%dbh_repro_threshold(ipft) < recruit_dbh ) then
+        if ( .not. prt_params%dbh_repro_threshold(ipft) < EDPftvarcon_inst%hgt_min(ipft) ) then
            write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_recruit_seed_dbh_repro_threshold'
            write(fates_log(),*) 'below the dbh of a new recruit (the mat height, in cm, of a recruit of'
            write(fates_log(),*) 'height fates_recruit_height_min), or a new recruit would put none of its'
