@@ -1320,18 +1320,22 @@ contains
 
      ! A moss cohort's dbh is mat height, so a moss PFT's reproduction threshold is a mat
      ! height. A threshold at or above the dbh of a new recruit would leave the recruit
-     ! immature, putting none of its growth into reproduction until it outgrew the
-     ! threshold. The recruit dbh comes from h2d_allom rather than from 100 times the
+     ! immature, so its reproductive allocation would be fates_recruit_seed_alloc alone, without
+     ! fates_recruit_seed_alloc_mature, until it outgrew the threshold; with fates_recruit_seed_alloc at 0,
+     ! as moss uses, it would not reproduce at all. The recruit dbh comes from h2d_allom rather than from 100 times the
      ! recruit height so that this check stays right if the moss height allometry changes.
-     ! It runs after the checks above, so the height allometry it uses has passed them.
+     ! This check runs after the error-count abort above and stops at once, so that the counted errors are
+     ! reported first. FatesCheckParams, which runs before this routine, has already required a non-vascular
+     ! PFT's height allometry to be mode 3 with fates_allom_d2h1 = 0.01 and fates_allom_d2h2 = 1, so the
+     ! recruit dbh here is 100 times the recruit height.
      do ipft = 1,npft
         if ( prt_params%vascular(ipft) /= ifalse ) cycle
         call h2d_allom(EDPftvarcon_inst%hgt_min(ipft), ipft, recruit_dbh)
         if ( .not. prt_params%dbh_repro_threshold(ipft) < recruit_dbh ) then
            write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_recruit_seed_dbh_repro_threshold'
            write(fates_log(),*) 'below the dbh of a new recruit (the mat height, in cm, of a recruit of'
-           write(fates_log(),*) 'height fates_recruit_height_min), or a new recruit would put none of its'
-           write(fates_log(),*) 'growth into reproduction.'
+           write(fates_log(),*) 'height fates_recruit_height_min), or a new recruit would be immature and get none of'
+           write(fates_log(),*) 'fates_recruit_seed_alloc_mature until it outgrew the threshold.'
            write(fates_log(),*) 'pft number: ',ipft
            write(fates_log(),*) 'fates_recruit_seed_dbh_repro_threshold: ',prt_params%dbh_repro_threshold(ipft),' [cm]'
            write(fates_log(),*) 'recruit dbh: ',recruit_dbh,' [cm]'
