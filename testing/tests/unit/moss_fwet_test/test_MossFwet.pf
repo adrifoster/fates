@@ -4,8 +4,8 @@ module test_MossFwet
   !   Tests the two moss wetness proxies, the liquid one diagnosed by
   !   fates_patch_type::UpdateMossFwetLiq and the total-water one diagnosed by
   !   fates_patch_type::UpdateMossFwetTot; the moss wetness scaler that
-  !   MossWetnessScaler derives from the liquid proxy; and the moss CO2 water-film
-  !   factor MossCO2FilmFactor that consumes the total proxy.
+  !   MossWetnessScaler derives from the liquid proxy; the moss CO2 water-film
+  !   factor MossCO2FilmFactor; and fates_patch_type::MossFilmWetness, the wetness that factor consumes, which is the canopy total-water ingredient alone.
   !
   use FatesConstantsMod,      only : r8 => fates_r8
   use FatesConstantsMod,      only : nearzero
@@ -1181,6 +1181,94 @@ module test_MossFwet
       @assertEqual(expect_scaler, this%patch%MossWetnessScaler(), tolerance=tol)
 
     end subroutine MossWetnessScaler_LiqWetterThanTot_FollowsLiquid
+
+    ! ======================================================================================
+    ! MossFilmWetness: the canopy total-water ingredient alone
+    ! ======================================================================================
+
+    @Test
+    subroutine MossFilmWetness_SoilSaturatedCanopyPartWet_FollowsCanopy(this)
+      ! MossFilmWetness must give the moss CO2 water film the canopy's wetness when a
+      ! saturated top soil layer makes the total-water proxy wetter than the canopy, so
+      ! that the wet soil does not choke moss CO2 uptake.
+      !
+      ! The soil ingredient and the total-water proxy are both 1, as the model sets them
+      ! when the top soil layer is saturated: a film reading either would put the film
+      ! factor on the host floor, test_co2_film_min. The canopy ingredient is 0.375, the
+      ! wetness MossCO2FilmFactor_BelowOuterFloorCrossover_PowerLawSets uses, so the
+      ! expected film factor is the same literal as there, 0.625**12, which lies well
+      ! above that floor. The film factor is asserted through MossFilmWetness as well as
+      ! the wetness itself, which pins the composition the caller uses. The three liquid
+      ! members still hold their negative setUp markers, so a body reading any of them
+      ! fails too. MossFilmWetness_SoilSaturatedCanopyDry_NoAttenuation is the same soil
+      ! state with a dry canopy.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: fwet_soil_tot = 1.0_r8                 ! saturated top soil layer [0-1]
+      real(r8), parameter :: fwet_canopy_tot = 0.375_r8             ! part-wet moss canopy [0-1]
+      real(r8), parameter :: fwet_tot = max(fwet_soil_tot, fwet_canopy_tot) ! total-water proxy, as the model forms it [0-1]
+      real(r8), parameter :: expect_wetness = fwet_canopy_tot       ! the canopy ingredient [0-1]
+      real(r8), parameter :: expect_factor = 3.5527136788005009e-3_r8 ! 0.625**12, above the host floor [0-1]
+
+      this%patch%fwet_moss_soil_tot = fwet_soil_tot
+      this%patch%fwet_moss_canopy_tot = fwet_canopy_tot
+      this%patch%fwet_moss_tot = fwet_tot
+
+      @assertEqual(expect_wetness, this%patch%MossFilmWetness(), tolerance=tol)
+      @assertEqual(expect_factor, MossCO2FilmFactor(this%patch%MossFilmWetness()), tolerance=tol)
+
+    end subroutine MossFilmWetness_SoilSaturatedCanopyPartWet_FollowsCanopy
+
+    @Test
+    subroutine MossFilmWetness_SoilSaturatedCanopyDry_NoAttenuation(this)
+      ! MossFilmWetness must leave the CO2 supply of moss with a dry canopy unattenuated,
+      ! however wet the top soil layer is.
+      !
+      ! The soil ingredient and the total-water proxy are both 1, as in
+      ! MossFilmWetness_SoilSaturatedCanopyPartWet_FollowsCanopy, which differs only in
+      ! the canopy ingredient; here it is 0, so the film wetness is 0 and the film factor
+      ! exactly 1, where a film reading the total-water proxy would sit on the host floor,
+      ! test_co2_film_min. A body returning zero passes this case, which its twin and
+      ! MossFilmWetness_SoilDrierThanCanopy_FollowsCanopy catch; this case pins the dry
+      ! end, where the canopy ingredient is at its lower clamp.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: fwet_soil_tot = 1.0_r8                 ! saturated top soil layer [0-1]
+      real(r8), parameter :: fwet_canopy_tot = 0.0_r8               ! dry moss canopy [0-1]
+      real(r8), parameter :: fwet_tot = max(fwet_soil_tot, fwet_canopy_tot) ! total-water proxy, as the model forms it [0-1]
+      real(r8), parameter :: expect_wetness = fwet_canopy_tot       ! the canopy ingredient [0-1]
+      real(r8), parameter :: expect_factor = 1.0_r8                 ! no attenuation of the boundary layer conductance [0-1]
+
+      this%patch%fwet_moss_soil_tot = fwet_soil_tot
+      this%patch%fwet_moss_canopy_tot = fwet_canopy_tot
+      this%patch%fwet_moss_tot = fwet_tot
+
+      @assertEqual(expect_wetness, this%patch%MossFilmWetness(), tolerance=tol)
+      @assertEqual(expect_factor, MossCO2FilmFactor(this%patch%MossFilmWetness()), tolerance=tol)
+
+    end subroutine MossFilmWetness_SoilSaturatedCanopyDry_NoAttenuation
+
+    @Test
+    subroutine MossFilmWetness_SoilDrierThanCanopy_FollowsCanopy(this)
+      ! MossFilmWetness must give the moss CO2 water film the canopy's wetness when the
+      ! canopy is wetter than the top soil layer.
+      !
+      ! The total-water proxy here equals the canopy ingredient, so this case cannot tell
+      ! the canopy ingredient from the total-water proxy; the two saturated-soil cases do
+      ! that. It is the only MossFilmWetness case in which the soil ingredient is the
+      ! smaller, so the only one that fails a body taking the drier of the two
+      ! ingredients. Neither ingredient is 0 or 1, so neither sits at a clamp.
+      class(TestMossFwet), intent(inout) :: this                    ! test object
+      real(r8), parameter :: fwet_soil_tot = 0.0625_r8              ! moist top soil layer [0-1]
+      real(r8), parameter :: fwet_canopy_tot = 0.375_r8             ! part-wet moss canopy, the wetter [0-1]
+      real(r8), parameter :: fwet_tot = max(fwet_soil_tot, fwet_canopy_tot) ! total-water proxy, as the model forms it [0-1]
+      real(r8), parameter :: expect_wetness = fwet_canopy_tot       ! the canopy ingredient [0-1]
+
+      this%patch%fwet_moss_soil_tot = fwet_soil_tot
+      this%patch%fwet_moss_canopy_tot = fwet_canopy_tot
+      this%patch%fwet_moss_tot = fwet_tot
+
+      @assertEqual(expect_wetness, this%patch%MossFilmWetness(), tolerance=tol)
+
+    end subroutine MossFilmWetness_SoilDrierThanCanopy_FollowsCanopy
 
     ! ======================================================================================
     ! MossCO2FilmFactor
