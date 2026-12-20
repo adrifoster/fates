@@ -1197,8 +1197,10 @@ module test_MossFwet
       ! factor on the host floor, test_co2_film_min. The canopy ingredient is 0.375, the
       ! wetness MossCO2FilmFactor_BelowOuterFloorCrossover_PowerLawSets uses, so the
       ! expected film factor is the same literal as there, 0.625**12, which lies well
-      ! above that floor. The film factor is asserted through MossFilmWetness as well as
-      ! the wetness itself, which pins the composition the caller uses. The three liquid
+      ! above that floor. The film factor at that wetness is asserted too, to show what the film does
+      ! with it; once the wetness assertion holds, that assertion re-checks only MossCO2FilmFactor.
+      ! No unit test reaches the photosynthesis caller, so whether it passes MossFilmWetness()
+      ! rather than reading a patch member itself is not pinned here. The three liquid
       ! members still hold their negative setUp markers, so a body reading any of them
       ! fails too. MossFilmWetness_SoilSaturatedCanopyDry_NoAttenuation is the same soil
       ! state with a dry canopy.
@@ -1220,7 +1222,7 @@ module test_MossFwet
 
     @Test
     subroutine MossFilmWetness_SoilSaturatedCanopyDry_NoAttenuation(this)
-      ! MossFilmWetness must leave the CO2 supply of moss with a dry canopy unattenuated,
+      ! MossFilmWetness must give the moss CO2 water film a dry canopy's wetness, which leaves moss CO2 supply unattenuated,
       ! however wet the top soil layer is.
       !
       ! The soil ingredient and the total-water proxy are both 1, as in
