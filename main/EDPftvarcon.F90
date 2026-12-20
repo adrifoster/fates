@@ -1030,7 +1030,7 @@ contains
 
      ! Moss dbh is mat height, not a stem diameter. Inventory initialization would store
      ! an inventory's tree diameters as moss dbh, so it is refused with moss on.
-     if ( hlm_use_moss == itrue .and. hlm_use_inventory_init == ifalse ) then
+     if ( hlm_use_moss == itrue .and. hlm_use_inventory_init == itrue ) then
         write(fates_log(),*) 'Moss cannot be used with inventory initialization: an inventory''s tree'
         write(fates_log(),*) 'diameters would be stored as moss dbh, which is mat height.'
         write(fates_log(),*) 'hlm_use_moss: ',hlm_use_moss,' hlm_use_inventory_init: ',hlm_use_inventory_init
