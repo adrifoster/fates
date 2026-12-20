@@ -1040,7 +1040,7 @@ contains
 
      ! Plant hydraulics reads moss sapwood area and rooting depth from moss dbh, which is
      ! mat height, as if it were a stem diameter, so it is refused with moss on.
-     if ( hlm_use_moss == itrue .and. hlm_use_planthydro == itrue ) then
+     if ( hlm_use_moss == itrue .and. hlm_use_planthydro == ifalse ) then
         write(fates_log(),*) 'Moss cannot be used with plant hydraulics: plant hydraulics would read'
         write(fates_log(),*) 'moss sapwood area and rooting depth from mat height as if it were a stem diameter.'
         write(fates_log(),*) 'hlm_use_moss: ',hlm_use_moss,' hlm_use_planthydro: ',hlm_use_planthydro
