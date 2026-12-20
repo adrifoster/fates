@@ -230,10 +230,10 @@ module FatesPatchMod
     ! canopy liquid alone, the total proxy's from canopy snow or liquid.
     real(r8)              :: fwet_moss_liq           ! moss wetness proxy from liquid soil water [0-1]
     real(r8)              :: fwet_moss_tot           ! moss wetness proxy from total soil water [0-1]
-    ! The four ingredient members below are diagnostic-only: only history output, restart and patch fusion read them.
+    ! Three of the four ingredient members below are diagnostic-only: only history output and patch fusion read them. The fourth, fwet_moss_canopy_tot, is also the wetness the moss CO2 water film reads (see MossFilmWetness).
     real(r8)              :: fwet_moss_soil_liq      ! top soil layer liquid saturation ingredient [0-1]
     real(r8)              :: fwet_moss_soil_tot      ! top soil layer total saturation ingredient [0-1]
-    real(r8)              :: fwet_moss_canopy_tot    ! canopy water storage (snow or liquid) ingredient [0-1]
+    real(r8)              :: fwet_moss_canopy_tot    ! canopy water storage (snow or liquid) ingredient; also sets the moss CO2 water film [0-1]
     real(r8)              :: fwet_moss_canopy_liq    ! canopy water storage (liquid alone) ingredient [0-1]
 
     ! fire spread
@@ -904,8 +904,8 @@ module FatesPatchMod
       ! This routine sets fwet_moss_soil_liq, fwet_moss_canopy_liq and fwet_moss_liq, and
       ! touches nothing else. The liquid proxy drives moss photosynthetic capacity (through
       ! the scaler) and moss leaf maintenance respiration (through the scaler, unless
-      ! hlm_moss_scale_resp_by_fwet is false). It does not drive the moss CO2 water film
-      ! or moss fuel moisture, which read the total proxy. See UpdateMossFwetTot.
+      ! hlm_moss_scale_resp_by_fwet is false). It does not drive moss fuel moisture, which
+      ! reads the total proxy, or the moss CO2 water film, which reads the total proxy's canopy ingredient. See UpdateMossFwetTot and MossFilmWetness.
       !
       ! Two properties of the inputs are worth knowing:
       !
@@ -957,8 +957,8 @@ module FatesPatchMod
       ! what the proxy stands for and the caveats on its canopy input.
       !
       ! This routine sets fwet_moss_soil_tot, fwet_moss_canopy_tot and fwet_moss_tot, and
-      ! touches nothing else. The total proxy drives the moss CO2 water film and moss
-      ! fuel moisture, so that a frozen top soil layer does not read as dry.
+      ! touches nothing else. The total proxy drives moss
+      ! fuel moisture, so that a frozen top soil layer does not read as dry. Its canopy ingredient, fwet_moss_canopy_tot, alone drives the moss CO2 water film; see MossFilmWetness.
       ! h2o_totvol_top comes from bc_in%h2o_totvol_sl(1), which the HLM fills every timestep
       ! with liquid plus ice.
       !
@@ -1085,12 +1085,19 @@ module FatesPatchMod
       ! The moss wetness that sets the thickness of the water film limiting CO2 supply
       ! to a moss thallus [0-1].
       !
-      ! Not yet implemented: returns 0, and nothing calls it.
+      ! This is the ONE definition of the wetness the moss CO2 water film reads. It is
+      ! the canopy ingredient of the total-water proxy alone (fwet_moss_canopy_tot), not
+      ! the total-water proxy itself, so that a wet top soil layer does not choke moss CO2
+      ! uptake whatever the moss canopy holds. Canopy snow still counts, as it does in
+      ! that ingredient: ice blocks CO2 diffusion as a water film does. A snow-buried
+      ! patch therefore reads as fully wet.
+      !
+      ! The ingredient it returns is set every timestep by UpdateMossFwetTot.
 
       ! ARGUMENTS:
       class(fates_patch_type), intent(in) :: this  ! patch
 
-      MossFilmWetness = 0.0_r8
+      MossFilmWetness = this%fwet_moss_canopy_tot
 
     end function MossFilmWetness
 

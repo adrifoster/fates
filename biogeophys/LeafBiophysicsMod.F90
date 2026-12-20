@@ -991,14 +991,16 @@ contains
     !
     ! Because the dry fraction is raised to a large power, this supply cap collapses with
     ! wetness far faster than the separate moss wetness scaler on photosynthetic capacity
-    ! climbs to its plateau. At the default settings the cap has already pushed net uptake
-    ! below any rate a moss could respire at by the wetness where that plateau begins, so
-    ! the plateau is unreachable in any state with meaningful net uptake and the combined
-    ! moss response to wetness is humped rather than saturating. That is a consequence of
-    ! the default settings, not of the relation itself.
+    ! climbs to its plateau. The two do not read the same wetness, though. The scaler reads
+    ! the liquid proxy, the wetter of the top soil layer's liquid saturation and the
+    ! canopy's liquid water; this factor reads the canopy's water alone, liquid or snow,
+    ! which the caller takes from MossFilmWetness. So the combined moss response is not
+    ! one curve in one wetness: a wet top soil layer under a dry moss canopy can lift
+    ! capacity toward the scaler's plateau with the film still thin, while a wet canopy
+    ! thickens the film whatever the soil holds.
     ! -----------------------------------------------------------------------------------
 
-    real(r8), intent(in) :: fwet_moss_film   ! total-water moss wetness proxy [0-1]
+    real(r8), intent(in) :: fwet_moss_film   ! moss wetness setting the CO2 water film [0-1]
     real(r8)             :: co2_film_factor  ! scaling on boundary layer conductance [0-1]
 
     co2_film_factor = max( max(1.0_r8 - fwet_moss_film, co2_film_dryfrac_min)**co2_film_exponent, &
@@ -1123,9 +1125,9 @@ contains
     real(r8), intent(out) :: gs             ! stomatal conductance (umol h2o/m2/s)
     real(r8), intent(out) :: fval           ! ci_input - ci_updated  (Pa)
     logical, intent(in) :: is_moss  ! true for a moss (non-vascular) cohort
-    ! fwet_moss_film is the total-water moss wetness proxy, used only when is_moss is true.
+    ! fwet_moss_film is the moss wetness that sets the CO2 water film, used only when is_moss is true.
     ! is_moss selects the CO2 pathway below. See the banner at the top of this routine.
-    real(r8), intent(in) :: fwet_moss_film  ! total-water moss wetness proxy [0-1]
+    real(r8), intent(in) :: fwet_moss_film  ! moss wetness setting the CO2 water film [0-1]
 
     
     real(r8) :: co2_film_factor   ! moss water-film scaling of boundary layer CO2 diffusion [0-1]
@@ -1336,10 +1338,10 @@ contains
     real(r8), intent(out)  :: ci             ! Input (trial) intracellular leaf CO2 (Pa)
     integer, intent(inout) :: solve_iter     ! number of bisections required
     logical, intent(in) :: is_moss  ! true for a moss (non-vascular) cohort
-    ! fwet_moss_film is the total-water moss wetness proxy, used only when is_moss is true.
+    ! fwet_moss_film is the moss wetness that sets the CO2 water film, used only when is_moss is true.
     ! Both are forwarded verbatim to CiFunc, where is_moss selects the CO2 pathway. See the
     ! banner above.
-    real(r8), intent(in) :: fwet_moss_film  ! total-water moss wetness proxy [0-1]
+    real(r8), intent(in) :: fwet_moss_film  ! moss wetness setting the CO2 water film [0-1]
 
     ! With bisection, we need to keep track of three different ci values at any given time
     ! The high, the low and the bisection.
@@ -1519,7 +1521,7 @@ contains
        ci,                &  ! out
        solve_iter,        &  ! out
        is_moss,           &  ! in (true selects the moss CO2 pathway)
-       fwet_moss_film)       ! in (total-water moss wetness proxy; used only when is_moss)
+       fwet_moss_film)       ! in (moss wetness setting the CO2 water film; used only when is_moss)
 
 
     ! ------------------------------------------------------------------------------------
@@ -1534,7 +1536,7 @@ contains
     ! This routine forwards is_moss and fwet_moss_film to
     ! CiFunc and CiBisection, where is_moss true selects the moss (stomata-free) CO2
     ! pathway. Only the caller in FatesPlantRespPhotosynthMod decides moss-ness; it passes
-    ! is_moss true for a non-vascular PFT, with the patch's total-water moss wetness proxy
+    ! is_moss true for a non-vascular PFT, with the patch's moss film wetness (MossFilmWetness)
     ! in fwet_moss_film, which is used only then. See the banner on CiFunc.
     ! It also has one moss branch of its own, after the solve, which adds the moss
     ! assimilation-driven conductance (MossDruelConductance) to gs -- see it below.
@@ -1570,10 +1572,10 @@ contains
     real(r8), intent(out) :: ci               ! intracellular leaf CO2 (Pa)
     integer,  intent(out) :: solve_iter       ! Number of iterations required for the solve
     logical,  intent(in) :: is_moss           ! true for a moss (non-vascular) cohort
-    ! fwet_moss_film is the total-water moss wetness proxy, used only when is_moss is true.
+    ! fwet_moss_film is the moss wetness that sets the CO2 water film, used only when is_moss is true.
     ! Both are forwarded to CiFunc/CiBisection, where is_moss selects the CO2 pathway. See
     ! the banner above.
-    real(r8), intent(in) :: fwet_moss_film  ! total-water moss wetness proxy [0-1]
+    real(r8), intent(in) :: fwet_moss_film  ! moss wetness setting the CO2 water film [0-1]
     
     ! Important Note on the gas pressures as input arguments.  This photosynthesis scheme will iteratively
     ! solve for the co2 partial pressure at the leaf surface (ie in the stomata). The reference

@@ -9501,7 +9501,7 @@ contains
        ! TODO: Before merge, change these to default 'inactive'
        call this%set_history_var(vname='FATES_MOSS_FWET_TOT', units='1',       &
             long='moss wetness proxy from total (liquid plus ice/snow) water: the wetter of top soil layer total '// &
-                 'saturation and canopy water as fraction of capacity; drives moss CO2 water film and fuel moisture', &
+                 'saturation and canopy water as fraction of capacity; drives moss fuel moisture', &
             use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
             upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
             index = ih_moss_fwet_tot_si)
@@ -9522,7 +9522,8 @@ contains
 
        ! TODO: Before merge, change these to default 'inactive'
        call this%set_history_var(vname='FATES_MOSS_FWET_CANOPY_TOT', units='1',       &
-            long='canopy total (snow+liquid) water as fraction of capacity; ingredient of the total moss wetness proxy', &
+            long='canopy total (snow+liquid) water as fraction of capacity; ingredient of the total moss wetness proxy; '// &
+                 'drives moss CO2 water film', &
             use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
             upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
             index = ih_moss_fwet_canopy_tot_si)
