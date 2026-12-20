@@ -13,13 +13,13 @@ module MossOverlayFixtureMod
   !
   !   The suites share every module variable, so the first call also takes a snapshot,
   !   and every later call restores it before returning. The snapshot covers prt_params
-  !   (as read from the file), EDPftvarcon_inst%trim_limit, EDPftvarcon_inst%mort_ip_size_senescence and EDPftvarcon_inst%mort_r_size_senescence (as read from the file), lb_params
+  !   (as read from the file), EDPftvarcon_inst%trim_limit, EDPftvarcon_inst%mort_ip_size_senescence, and EDPftvarcon_inst%mort_r_size_senescence (as read from the file), lb_params
   !   (as the file leaves it: the file sets none of its host-set scalars, so a suite that
   !   reads one sets it in setUp), and
   !   the host-model switches the suites set:
   !   hlm_parteh_mode, hlm_use_moss, hlm_nu_com, hlm_use_planthydro, hlm_use_sp,
   !   hlm_use_tree_damage, hlm_use_nocomp, hlm_use_fixed_biogeog,
-  !   hlm_use_inventory_init and hlm_use_ed_prescribed_phys. Nothing else is reset: in particular not the rest of
+  !   hlm_use_inventory_init, and hlm_use_ed_prescribed_phys. Nothing else is reset: in particular not the rest of
   !   EDPftvarcon_inst or the other parameter structures, which no suite
   !   overrides. A suite
   !   that starts overriding anything outside the snapshot must add it here. Each

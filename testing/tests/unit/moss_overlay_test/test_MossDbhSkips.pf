@@ -26,7 +26,7 @@ module test_MossDbhSkips
   !   mortality_rates is called with prescribed physiology on and tree damage off. On
   !   that path it computes the size-senescence term and reads nothing of its site,
   !   boundary-condition, btran or temperature arguments, so those are passed unbuilt,
-  !   with the real-valued ones filled with a signalling NaN so that a read would abort.
+  !   with the real-valued ones filled with a signalling NaN so that any calculation or comparison with one would abort.
   !
   use FatesConstantsMod,      only : r8 => fates_r8
   use FatesConstantsMod,      only : ifalse, itrue
@@ -64,7 +64,7 @@ module test_MossDbhSkips
 
   ! dbh of every cohort and every bagw_allom call [cm]. Not 1, so that no power of it is
   ! an identity, and below both columns' fates_allom_dbh_maxheight (20 cm in the file),
-  ! where the height derivative would be zero and the agb3 term would drop out of the
+  ! at or above which the height derivative would be zero and the agb3 term would drop out of the
   ! biomass derivative.
   real(r8), parameter :: dbh_test = 3.0_r8
 
