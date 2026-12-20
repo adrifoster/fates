@@ -410,6 +410,18 @@ contains
     real(r8)               :: crown_reduction  ! crown reduction from damage
     real(r8)               :: branch_frac ! fraction of aboveground woody biomass in branches
    
+    ! A non-vascular PFT has no above-ground woody biomass: its dbh is its mat height,
+    ! not a stem or basal diameter, so every allometry below would read mat height as
+    ! one. With the moss parameters (fates_allom_agb1 of zero) the grass allometry
+    ! already gives exactly zero, which is what this returns.
+    if (prt_params%vascular(ipft) == ifalse) then
+       bagw = 0._r8
+       if (present(dbagwdd)) then
+          dbagwdd = 0._r8
+       end if
+       return
+    end if
+
     associate( p1           => prt_params%allom_agb1(ipft), &
                p2           => prt_params%allom_agb2(ipft), &
                p3           => prt_params%allom_agb3(ipft), &
