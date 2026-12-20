@@ -3,7 +3,7 @@ module test_MossStartupRefusals
   ! DESCRIPTION:
   !   Tests the startup refusals that stop a run with a non-vascular (moss) PFT in a
   !   configuration that would read moss mat height as a tree diameter, or that would
-  !   leave a new moss recruit unable to reproduce.
+  !   leave a new moss recruit immature.
   !
   !   EDPftvarcon::FatesCheckParams must stop a run with moss on and inventory
   !   initialization on, since an inventory's tree diameters would be stored as moss dbh,
@@ -15,8 +15,8 @@ module test_MossStartupRefusals
   !
   !   PRTInitParamsFatesMod::PRTCheckParams must stop a run in which a moss PFT's
   !   fates_recruit_seed_dbh_repro_threshold is not below the dbh of a new recruit, the
-  !   dbh h2d_allom gives for the PFT's recruit height. Below the threshold a cohort puts
-  !   none of its growth into reproduction, so a threshold at or above the recruit dbh
+  !   dbh h2d_allom gives for the PFT's recruit height. At or below the threshold a cohort's
+  !   reproductive allocation is fates_recruit_seed_alloc alone, without fates_recruit_seed_alloc_mature, so a threshold at or above the recruit dbh
   !   would leave a new moss recruit immature. The threshold tests change nothing but the
   !   moss column's threshold.
   !
