@@ -993,8 +993,8 @@ contains
     ! wetness far faster than the separate moss wetness scaler on photosynthetic capacity
     ! climbs to its plateau. The two do not read the same wetness, though. The scaler reads
     ! the liquid proxy, the wetter of the top soil layer's liquid saturation and the
-    ! canopy's liquid water; this factor reads the canopy's water alone, liquid or snow,
-    ! which the caller takes from MossFilmWetness. So the combined moss response is not
+    ! canopy's liquid water as a fraction of its capacity; this factor reads the canopy's water alone, liquid or snow,
+    ! as a fraction of capacity, which the caller takes from MossFilmWetness. So the combined moss response is not
     ! one curve in one wetness: a wet top soil layer under a dry moss canopy can lift
     ! capacity toward the scaler's plateau with the film still thin, while a wet canopy
     ! thickens the film whatever the soil holds.
