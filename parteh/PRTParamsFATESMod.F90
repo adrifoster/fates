@@ -1325,6 +1325,7 @@ contains
      ! recruit height so that this check stays right if the moss height allometry changes.
      ! It runs after the checks above, so the height allometry it uses has passed them.
      do ipft = 1,npft
+        if ( prt_params%vascular(ipft) /= ifalse ) cycle
         call h2d_allom(EDPftvarcon_inst%hgt_min(ipft), ipft, recruit_dbh)
         if ( .not. prt_params%dbh_repro_threshold(ipft) < recruit_dbh ) then
            write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_recruit_seed_dbh_repro_threshold'
