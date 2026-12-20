@@ -1,0 +1,307 @@
+module test_MossDbhSkips
+  !
+  ! DESCRIPTION:
+  !   Tests two places that read a cohort's dbh as a stem or basal diameter, and that a
+  !   non-vascular PFT must skip, because its dbh is the height of its mat. Each is
+  !   harmless for moss with the moss parameter file only because of a parameter value,
+  !   so each test sets that parameter on the moss column to a value it could hold for a
+  !   tree or a grass, and checks that the moss result is still exactly zero; a mirror on
+  !   a vascular column checks that the same setting still gives the formula's result.
+  !
+  !   - EDMortalityFunctionsMod's mortality_rates: size-senescence mortality, a logistic
+  !     in dbh, must be zero for a non-vascular PFT even when the PFT's size-senescence
+  !     inflection point and rate are set. Neither parameter file sets either for any
+  !     PFT.
+  !   - FatesAllometryMod's bagw_allom: above-ground woody biomass, and its derivative
+  !     with dbh, must be zero for a non-vascular PFT even when fates_allom_agb1 is
+  !     nonzero. The moss file's agb1 is zero, which nothing checks.
+  !
+  !   The vascular column is the first vascular, non-woody column of the moss parameter
+  !   file (arctic C3 grass), not a tree or shrub column: a skip keyed on woodiness
+  !   instead of vascularity would leave every woody column's result unchanged, and
+  !   would zero the vascular grass's. Only a vascular, non-woody column tells the two
+  !   apart. That column also shares moss's agb2, agb3, c2b and allometry mode, so the
+  !   biomass mirror runs the formula moss would run.
+  !
+  !   mortality_rates is called with prescribed physiology on and tree damage off. On
+  !   that path it computes the size-senescence term and reads nothing of its site,
+  !   boundary-condition, btran or temperature arguments, so those are passed unbuilt,
+  !   with the real-valued ones filled with a signalling NaN so that a read would abort.
+  !
+  use FatesConstantsMod,      only : r8 => fates_r8
+  use FatesConstantsMod,      only : ifalse, itrue
+  use FatesConstantsMod,      only : leaves_on
+  use FatesCohortMod,         only : fates_cohort_type
+  use FatesFactoryMod,        only : CohortFactory
+  use EDTypesMod,             only : ed_site_type
+  use EDMortalityFunctionsMod, only : mortality_rates
+  use FatesAllometryMod,      only : bagw_allom
+  use FatesAllometryMod,      only : h_allom
+  use FatesInterfaceTypesMod, only : bc_in_type
+  use FatesInterfaceTypesMod, only : hlm_use_ed_prescribed_phys
+  use FatesInterfaceTypesMod, only : hlm_use_tree_damage
+  use FatesInterfaceTypesMod, only : hlm_use_planthydro
+  use FatesInterfaceTypesMod, only : hlm_use_sp
+  use EDParamsMod,            only : nclmax
+  use EDParamsMod,            only : maxpft
+  use EDPftvarcon,            only : EDPftvarcon_inst
+  use PRTParametersMod,       only : prt_params
+  use MossOverlayFixtureMod,  only : InitMossOverlayGlobals
+  use shr_infnan_mod,         only : nan => shr_infnan_nan, assignment(=)
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossDbhSkips
+     type(fates_cohort_type), pointer :: cohort => null() ! the cohort mortality_rates is called on
+     integer :: moss_pft                                  ! index of the moss (non-vascular) column
+     integer :: grass_pft                                 ! index of the vascular, non-woody column
+   contains
+     procedure :: setUp
+     procedure :: tearDown
+  end type TestMossDbhSkips
+
+  ! dbh of every cohort and every bagw_allom call [cm]. Not 1, so that no power of it is
+  ! an identity, and below both columns' fates_allom_dbh_maxheight (20 cm in the file),
+  ! where the height derivative would be zero and the agb3 term would drop out of the
+  ! biomass derivative.
+  real(r8), parameter :: dbh_test = 3.0_r8
+
+  ! Size-senescence inflection point [cm] and rate [1/cm] written on the column under
+  ! test. Neither parameter file holds a value for either, for any PFT; these are chosen
+  ! to put a cohort of dbh_test well into the senescent range, where the logistic is
+  ! about 0.95, far from both zero and one half.
+  real(r8), parameter :: ip_size_senescence_test = 1.5_r8
+  real(r8), parameter :: r_size_senescence_test = 2.0_r8
+
+  ! fates_allom_agb1 written on the moss column: the arctic C3 grass column's value in
+  ! the moss parameter file, so one a parameter file can hold.
+  real(r8), parameter :: agb1_moss_test = 0.001_r8
+
+  ! Stem elongation factor passed to bagw_allom. Not 1, so that a result that skipped
+  ! or doubled the scaling would show.
+  real(r8), parameter :: elongf_stem_test = 0.5_r8
+
+  ! Crown damage class passed to bagw_allom: 1 is undamaged
+  integer, parameter :: crowndamage_undamaged = 1
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossDbhSkips), intent(inout) :: this
+
+    this%cohort => null()
+
+    ! Restores prt_params, the size-senescence parameters, and the host-model switches
+    ! from the fixture's snapshot, so each test starts from the file's values.
+    call InitMossOverlayGlobals()
+
+    ! The mortality_rates route described in the module header
+    hlm_use_ed_prescribed_phys = itrue
+    hlm_use_tree_damage = ifalse
+
+    ! Read by the cohort factory
+    hlm_use_planthydro = ifalse
+    hlm_use_sp = ifalse
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+    this%grass_pft = findloc(prt_params%vascular(:) == itrue .and. prt_params%woody(:) == ifalse, .true., dim=1)
+
+    @assertTrue(this%moss_pft > 0, message="precondition: parameter file has a non-vascular PFT")
+    @assertTrue(this%grass_pft > 0, message="precondition: parameter file has a vascular, non-woody PFT")
+    @assertLessThan(dbh_test, prt_params%allom_dbh_maxheight(this%moss_pft), message="precondition: moss dbh below its dbh at maximum height")
+    @assertLessThan(dbh_test, prt_params%allom_dbh_maxheight(this%grass_pft), message="precondition: grass dbh below its dbh at maximum height")
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine tearDown(this)
+    class(TestMossDbhSkips), intent(inout) :: this
+
+    if (associated(this%cohort)) then
+       call this%cohort%FreeMemory()
+       deallocate(this%cohort)
+    end if
+
+  end subroutine tearDown
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine SizeSenescenceMortality(this, pft, smort)
+    !
+    ! Writes the test's size-senescence inflection point and rate on pft, builds a
+    ! one-plant, leaves-on, canopy cohort of pft at dbh_test through the cohort factory,
+    ! and returns the size-senescence mortality mortality_rates gives it.
+    !
+    class(TestMossDbhSkips), intent(inout) :: this
+    integer,  intent(in)  :: pft   ! PFT index
+    real(r8), intent(out) :: smort ! size-senescence mortality [fraction per year]
+
+    type(ed_site_type) :: site      ! unbuilt; not read on this route
+    type(bc_in_type)   :: bc_in     ! unbuilt; not read on this route
+    real(r8) :: btran_ft(maxpft)    ! [1:maxpft]; not read on this route
+    real(r8) :: mean_temp           ! [K]; not read on this route
+    real(r8) :: can_lai(nclmax)     ! [1:nclmax] canopy-layer LAI the factory needs [m2/m2]
+    real(r8) :: bmort, cmort, hmort, frmort, asmort, dgmort ! other mortality terms; unused
+
+    EDPftvarcon_inst%mort_ip_size_senescence(pft) = ip_size_senescence_test
+    EDPftvarcon_inst%mort_r_size_senescence(pft) = r_size_senescence_test
+
+    can_lai(:) = 0.0_r8
+    allocate(this%cohort)
+    call CohortFactory(this%cohort, pft, can_lai, dbh=dbh_test, number=1.0_r8, &
+         status=leaves_on, canopy_trim=1.0_r8, canopy_layer=1)
+
+    btran_ft(:) = nan
+    mean_temp = nan
+
+    call mortality_rates(this%cohort, site, bc_in, btran_ft, mean_temp, &
+         cmort, hmort, bmort, frmort, smort, asmort, dgmort)
+
+  end subroutine SizeSenescenceMortality
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_mortalityRates_mossSizeSenescenceSet_noSenescence(this)
+    ! mortality_rates must give a non-vascular PFT no size-senescence mortality even when
+    ! its size-senescence parameters are set, because its dbh is mat height, not a stem
+    ! diameter.
+    !
+    ! Moss column, inflection point 1.5 cm and rate 2 per cm, cohort dbh 3 cm: the
+    ! logistic on dbh would give about 0.95. The twin is
+    ! test_mortalityRates_vascularSizeSenescenceSet_logistic, which differs only in the
+    ! column and in the expected value.
+    class(TestMossDbhSkips), intent(inout) :: this
+
+    real(r8) :: smort ! size-senescence mortality [fraction per year]
+
+    call SizeSenescenceMortality(this, this%moss_pft, smort)
+
+    @assertEqual(0.0_r8, smort)
+
+  end subroutine test_mortalityRates_mossSizeSenescenceSet_noSenescence
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_mortalityRates_vascularSizeSenescenceSet_logistic(this)
+    ! mortality_rates must give a vascular grass with size-senescence parameters set the
+    ! logistic in dbh, as it does for any vascular PFT.
+    !
+    ! Arctic C3 grass column, inflection point 1.5 cm and rate 2 per cm, cohort dbh
+    ! 3 cm; the expected value is the logistic written as mortality_rates writes it. The
+    ! column is vascular and non-woody on purpose: see the module description. The twin
+    ! is test_mortalityRates_mossSizeSenescenceSet_noSenescence, which differs only in
+    ! the column and in the expected value.
+    class(TestMossDbhSkips), intent(inout) :: this
+
+    real(r8) :: smort          ! size-senescence mortality [fraction per year]
+    real(r8) :: expected_smort ! the logistic [fraction per year]
+
+    call SizeSenescenceMortality(this, this%grass_pft, smort)
+
+    expected_smort = 1.0_r8 / ( 1.0_r8 + exp( -1.0_r8 * r_size_senescence_test * (dbh_test - ip_size_senescence_test) ) )
+    @assertGreaterThan(expected_smort, 0.5_r8, message="precondition: cohort is in the senescent range")
+    @assertEqual(expected_smort, smort)
+
+  end subroutine test_mortalityRates_vascularSizeSenescenceSet_logistic
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_bagwAllom_mossAgb1Nonzero_zeroBiomass(this)
+    ! bagw_allom must give a non-vascular PFT no above-ground woody biomass even when its
+    ! agb1 is nonzero, because its dbh is mat height, not a basal diameter; called
+    ! without the optional derivative.
+    !
+    ! Moss column with agb1 set to 0.001, the grass column's value; dbh 3 cm, stem
+    ! elongation factor 0.5, undamaged. With the file's agb1 of zero the grass formula
+    ! moss's allometry mode selects gives exactly zero; with this agb1 it gives a
+    ! positive biomass. test_bagwAllom_mossAgb1Nonzero_zeroDerivative covers the call
+    ! with the derivative.
+    class(TestMossDbhSkips), intent(inout) :: this
+
+    real(r8) :: bagw ! above-ground woody biomass [kgC]
+
+    prt_params%allom_agb1(this%moss_pft) = agb1_moss_test
+
+    call bagw_allom(dbh_test, this%moss_pft, crowndamage_undamaged, elongf_stem_test, bagw)
+
+    @assertEqual(0.0_r8, bagw)
+
+  end subroutine test_bagwAllom_mossAgb1Nonzero_zeroBiomass
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_bagwAllom_mossAgb1Nonzero_zeroDerivative(this)
+    ! bagw_allom must give a non-vascular PFT no above-ground woody biomass and no
+    ! derivative of it with dbh even when its agb1 is nonzero, because its dbh is mat
+    ! height, not a basal diameter.
+    !
+    ! The setup of test_bagwAllom_mossAgb1Nonzero_zeroBiomass, called with the optional
+    ! derivative. The derivative is asserted first, so that against code that computes
+    ! it the test stops on that assertion rather than on the biomass.
+    class(TestMossDbhSkips), intent(inout) :: this
+
+    real(r8) :: bagw    ! above-ground woody biomass [kgC]
+    real(r8) :: dbagwdd ! its derivative with dbh [kgC/cm]
+
+    prt_params%allom_agb1(this%moss_pft) = agb1_moss_test
+
+    call bagw_allom(dbh_test, this%moss_pft, crowndamage_undamaged, elongf_stem_test, bagw, dbagwdd)
+
+    @assertEqual(0.0_r8, dbagwdd)
+    @assertEqual(0.0_r8, bagw)
+
+  end subroutine test_bagwAllom_mossAgb1Nonzero_zeroDerivative
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_bagwAllom_vascularGrass_unchanged(this)
+    ! bagw_allom must give a vascular grass the three-parameter grass biomass and its
+    ! derivative, scaled by the stem elongation factor, as it does for any vascular PFT.
+    !
+    ! Arctic C3 grass column with its file values (agb1 0.001, allometry mode 5, the
+    ! same as moss), dbh 3 cm, stem elongation factor 0.5, undamaged. The expected
+    ! values are the grass formula written as the code writes it, from the column's own
+    ! parameters and the height and height derivative h_allom gives. The column is
+    ! vascular and non-woody on purpose: see the module description.
+    class(TestMossDbhSkips), intent(inout) :: this
+
+    real(r8) :: bagw             ! above-ground woody biomass [kgC]
+    real(r8) :: dbagwdd          ! its derivative with dbh [kgC/cm]
+    real(r8) :: h                ! grass height at dbh_test [m]
+    real(r8) :: dhdd             ! its derivative with dbh [m/cm]
+    real(r8) :: b                ! biomass before the elongation factor [kgC]
+    real(r8) :: expected_bagw    ! [kgC]
+    real(r8) :: expected_dbagwdd ! [kgC/cm]
+
+    associate( p1  => prt_params%allom_agb1(this%grass_pft), &
+               p2  => prt_params%allom_agb2(this%grass_pft), &
+               p3  => prt_params%allom_agb3(this%grass_pft), &
+               c2b => prt_params%c2b(this%grass_pft) )
+
+      call h_allom(dbh_test, this%grass_pft, h, dhdd)
+      b = p1 * (dbh_test**p2) * (h**p3) / c2b
+      expected_bagw = elongf_stem_test * b
+      expected_dbagwdd = elongf_stem_test * (p2 * b / dbh_test + p3 * b * dhdd / h)
+
+    end associate
+
+    @assertEqual(prt_params%allom_amode(this%moss_pft), prt_params%allom_amode(this%grass_pft), message="precondition: grass and moss share an allometry mode")
+    @assertGreaterThan(expected_bagw, 0.0_r8, message="precondition: grass biomass is nonzero")
+    @assertGreaterThan(expected_dbagwdd, 0.0_r8, message="precondition: grass biomass derivative is nonzero")
+
+    call bagw_allom(dbh_test, this%grass_pft, crowndamage_undamaged, elongf_stem_test, bagw, dbagwdd)
+
+    @assertEqual(expected_bagw, bagw)
+    @assertEqual(expected_dbagwdd, dbagwdd)
+
+  end subroutine test_bagwAllom_vascularGrass_unchanged
+
+end module test_MossDbhSkips
