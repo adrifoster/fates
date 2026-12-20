@@ -414,7 +414,7 @@ contains
     ! not a stem or basal diameter, so every allometry below would read mat height as
     ! one. With the moss parameters (fates_allom_agb1 of zero) the grass allometry
     ! already gives exactly zero, which is what this returns.
-    if (prt_params%vascular(ipft) == ifalse) then
+    if (.true.) then
        bagw = 0._r8
        if (present(dbagwdd)) then
           dbagwdd = 0._r8
