@@ -32,6 +32,7 @@ module test_MossStartupCheck
   use FatesInterfaceTypesMod, only : hlm_use_nocomp
   use FatesInterfaceTypesMod, only : hlm_use_fixed_biogeog
   use FatesInterfaceTypesMod, only : hlm_use_inventory_init
+  use FatesInterfaceTypesMod, only : hlm_use_planthydro
   use PRTGenericMod,          only : prt_carbon_allom_hyp
   use PRTParametersMod,       only : prt_params
   use EDPftvarcon,            only : EDPftvarcon_inst
@@ -84,6 +85,9 @@ contains
     hlm_use_nocomp = itrue
     hlm_use_fixed_biogeog = itrue
     hlm_use_inventory_init = ifalse
+    ! Set explicitly rather than left at whatever the fixture holds: a run with moss
+    ! cannot use plant hydraulics, so the passing tests here need it off
+    hlm_use_planthydro = ifalse
 
   end subroutine setUp
 

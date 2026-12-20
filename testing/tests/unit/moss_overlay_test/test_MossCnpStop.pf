@@ -19,6 +19,7 @@ module test_MossCnpStop
   use FatesInterfaceTypesMod, only : hlm_use_nocomp
   use FatesInterfaceTypesMod, only : hlm_use_fixed_biogeog
   use FatesInterfaceTypesMod, only : hlm_use_inventory_init
+  use FatesInterfaceTypesMod, only : hlm_use_planthydro
   use PRTGenericMod,          only : prt_cnp_flex_allom_hyp
   use PRTGenericMod,          only : prt_carbon_allom_hyp
   use PRTParametersMod,       only : prt_params
@@ -39,6 +40,7 @@ module test_MossCnpStop
      integer :: saved_use_nocomp
      integer :: saved_use_fixed_biogeog
      integer :: saved_use_inventory_init
+     integer :: saved_use_planthydro
    contains
      procedure :: setUp
      procedure :: tearDown
@@ -63,6 +65,7 @@ contains
     this%saved_use_nocomp = hlm_use_nocomp
     this%saved_use_fixed_biogeog = hlm_use_fixed_biogeog
     this%saved_use_inventory_init = hlm_use_inventory_init
+    this%saved_use_planthydro = hlm_use_planthydro
 
     ! Moss on, which the moss parameter file is consistent with, under CNP
     hlm_parteh_mode = prt_cnp_flex_allom_hyp
@@ -75,6 +78,9 @@ contains
     hlm_use_nocomp = itrue
     hlm_use_fixed_biogeog = itrue
     hlm_use_inventory_init = ifalse
+    ! Set explicitly rather than left at whatever the fixture holds: a run with moss
+    ! cannot use plant hydraulics, so the passing tests here need it off
+    hlm_use_planthydro = ifalse
 
   end subroutine setUp
 
@@ -90,6 +96,7 @@ contains
     hlm_use_nocomp = this%saved_use_nocomp
     hlm_use_fixed_biogeog = this%saved_use_fixed_biogeog
     hlm_use_inventory_init = this%saved_use_inventory_init
+    hlm_use_planthydro = this%saved_use_planthydro
 
   end subroutine tearDown
 
