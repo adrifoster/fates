@@ -468,7 +468,6 @@ contains
          if (present(dbagwdd)) then
             dbagwdd = elongf_stem * dbagwdd
          end if
-         if (present(dbagwdd)) dbagwdd = 0._r8
       end if
 
 
