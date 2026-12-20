@@ -129,7 +129,7 @@ contains
     ! diameter, so the logistic in dbh would read mat height as one. The moss parameter
     ! file leaves the size-senescence parameters unset, so this returns the zero a moss
     ! cohort already gets from its parameters.
-    if ( .true. ) then
+    if ( prt_params%vascular(cohort_in%pft) == ifalse ) then
        smort = 0.0_r8
     else if ( mort_ip_size_senescence < fates_check_param_set ) then
        smort = 1.0_r8 / ( 1.0_r8 + exp( -1.0_r8 * mort_r_size_senescence * &
