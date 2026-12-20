@@ -183,7 +183,7 @@ contains
     real(r8) :: mm_ko2                           ! Michaelis-Menten constant for O2 (Pa)
     real(r8) :: co2_cpoint                       ! CO2 compensation point (Pa)
     real(r8) :: btran_eff                        ! effective transpiration wetness factor (0 to 1)
-    real(r8) :: fwet_moss_tot_arg                ! total-water moss wetness proxy passed into the photosynthesis
+    real(r8) :: fwet_moss_film_arg               ! total-water moss wetness proxy passed into the photosynthesis
                                                  ! solve; ignored (0) for a vascular PFT
     real(r8) :: moss_wetness_scaler_arg          ! moss capacity limitation passed to
                                                  ! LeafLayerBiophysicalRates; 1 for a vascular PFT
@@ -456,10 +456,10 @@ contains
                               write(fates_log(),*) 'pft: ',ft
                               call endrun(msg=errMsg(sourcefile, __LINE__))
                            end if
-                           fwet_moss_tot_arg = currentPatch%fwet_moss_tot
+                           fwet_moss_film_arg = currentPatch%fwet_moss_tot
                            moss_wetness_scaler_arg = currentPatch%MossWetnessScaler()
                         else
-                           fwet_moss_tot_arg = 0._r8  ! ignored: is_moss is false
+                           fwet_moss_film_arg = 0._r8  ! ignored: is_moss is false
                            moss_wetness_scaler_arg = 1.0_r8
                         end if
 
@@ -839,8 +839,8 @@ contains
                                     ! ONE call, with the moss decision carried by the logical is_moss. For a moss
                                     ! cohort, is_moss makes LeafBiophysicsMod take the moss pathway -- no stomatal
                                     ! solve, and a ci residual in which CO2 crosses the leaf boundary layer only,
-                                    ! damped by a water film set by fwet_moss_tot_arg, the patch total-water moss
-                                    ! wetness proxy. For a vascular cohort fwet_moss_tot_arg is an ignored 0. Both
+                                    ! damped by a water film set by fwet_moss_film_arg, the patch total-water moss
+                                    ! wetness proxy. For a vascular cohort fwet_moss_film_arg is an ignored 0. Both
                                     ! are harvested from the NVP branch; see MossCO2FilmFactor and CiFunc for what
                                     ! was taken and what diverges.
                                     call LeafLayerPhotosynthesis(            & !
@@ -871,7 +871,7 @@ contains
                                          co2_inter_c_utest,                  &  ! out (unit tests)
                                          solve_iter,                         &  ! out performance tracking
                                          is_moss,                            &  ! in (true selects the moss CO2 path)
-                                         fwet_moss_tot_arg)                     ! in (total-water proxy; used only if is_moss)
+                                         fwet_moss_film_arg)                    ! in (total-water proxy; used only if is_moss)
 
                                     ! Average output quantities across sunlit and shaded leaves
                                     ! Convert from molar to velocity (umol /m**2/s) to (m/s)

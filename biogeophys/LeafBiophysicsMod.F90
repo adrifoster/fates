@@ -944,7 +944,7 @@ contains
   
   ! =======================================================================================
 
-  function MossCO2FilmFactor(fwet_moss_tot) result(co2_film_factor)
+  function MossCO2FilmFactor(fwet_moss_film) result(co2_film_factor)
 
     ! -----------------------------------------------------------------------------------
     ! Thins the CO2 supply reaching a moss (non-vascular) thallus, by shrinking its
@@ -998,10 +998,10 @@ contains
     ! the default settings, not of the relation itself.
     ! -----------------------------------------------------------------------------------
 
-    real(r8), intent(in) :: fwet_moss_tot    ! total-water moss wetness proxy [0-1]
+    real(r8), intent(in) :: fwet_moss_film   ! total-water moss wetness proxy [0-1]
     real(r8)             :: co2_film_factor  ! scaling on boundary layer conductance [0-1]
 
-    co2_film_factor = max( max(1.0_r8 - fwet_moss_tot, co2_film_dryfrac_min)**co2_film_exponent, &
+    co2_film_factor = max( max(1.0_r8 - fwet_moss_film, co2_film_dryfrac_min)**co2_film_exponent, &
          lb_params%moss_co2_film_min )
 
   end function MossCO2FilmFactor
@@ -1063,13 +1063,13 @@ contains
        ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
        can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
        gs0, gs1, gs2, &
-       anet,agross,gs,fval,is_moss,fwet_moss_tot)
+       anet,agross,gs,fval,is_moss,fwet_moss_film)
 
     ! -----------------------------------------------------------------------------------
     ! *** THE PHYSICS HERE IS SELECTED BY THE LOGICAL is_moss ***
     ! is_moss true means "this is a moss (non-vascular) cohort" and selects a
     ! stomata-free CO2 pathway instead of the stomatal-conductance solve. When it is false
-    ! the cohort is vascular and takes the ordinary path. fwet_moss_tot is used only when
+    ! the cohort is vascular and takes the ordinary path. fwet_moss_film is used only when
     ! is_moss is true.
     !
     ! This module is kept free of any notion of which PFT is moss -- it has no access to
@@ -1123,9 +1123,9 @@ contains
     real(r8), intent(out) :: gs             ! stomatal conductance (umol h2o/m2/s)
     real(r8), intent(out) :: fval           ! ci_input - ci_updated  (Pa)
     logical, intent(in) :: is_moss  ! true for a moss (non-vascular) cohort
-    ! fwet_moss_tot is the total-water moss wetness proxy, used only when is_moss is true.
+    ! fwet_moss_film is the total-water moss wetness proxy, used only when is_moss is true.
     ! is_moss selects the CO2 pathway below. See the banner at the top of this routine.
-    real(r8), intent(in) :: fwet_moss_tot  ! total-water moss wetness proxy [0-1]
+    real(r8), intent(in) :: fwet_moss_film  ! total-water moss wetness proxy [0-1]
 
     
     real(r8) :: co2_film_factor   ! moss water-film scaling of boundary layer CO2 diffusion [0-1]
@@ -1279,7 +1279,7 @@ contains
        ! Note that leaf_co2_ppress, computed above, is NOT valid on this path: it uses the
        ! unscaled gb and is only consumed by the two stomatal routines. Do not reach for
        ! it here.
-       co2_film_factor = MossCO2FilmFactor(fwet_moss_tot)
+       co2_film_factor = MossCO2FilmFactor(fwet_moss_film)
 
        fval = ci - (can_co2_ppress - anet * can_press * h2o_co2_bl_diffuse_ratio / &
             (gb * co2_film_factor))
@@ -1295,7 +1295,7 @@ contains
   subroutine CiBisection(ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
        can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
        gs0,gs1,gs2,ci_tol, &
-       anet,agross,gs,ci,solve_iter,is_moss,fwet_moss_tot)
+       anet,agross,gs,ci,solve_iter,is_moss,fwet_moss_film)
 
     ! -----------------------------------------------------------------------------------
     !
@@ -1304,11 +1304,11 @@ contains
     ! to if the recursive solver cannot find an answer within its convergence criteria.
     !
     ! *** ONE BRANCH HERE IS SELECTED BY THE LOGICAL is_moss ***
-    ! This routine forwards is_moss and fwet_moss_tot unchanged to every CiFunc call, where
+    ! This routine forwards is_moss and fwet_moss_film unchanged to every CiFunc call, where
     ! is_moss true selects the moss (stomata-free) CO2 pathway. It also has one moss
     ! branch of its own, sizing the wide fallback bracket -- see it below. A vascular
     ! cohort has is_moss false and so takes neither, which is what keeps vascular
-    ! bisection unchanged. fwet_moss_tot is used only when is_moss is true. See the banner
+    ! bisection unchanged. fwet_moss_film is used only when is_moss is true. See the banner
     ! on CiFunc.
     ! -----------------------------------------------------------------------------------
     
@@ -1336,10 +1336,10 @@ contains
     real(r8), intent(out)  :: ci             ! Input (trial) intracellular leaf CO2 (Pa)
     integer, intent(inout) :: solve_iter     ! number of bisections required
     logical, intent(in) :: is_moss  ! true for a moss (non-vascular) cohort
-    ! fwet_moss_tot is the total-water moss wetness proxy, used only when is_moss is true.
+    ! fwet_moss_film is the total-water moss wetness proxy, used only when is_moss is true.
     ! Both are forwarded verbatim to CiFunc, where is_moss selects the CO2 pathway. See the
     ! banner above.
-    real(r8), intent(in) :: fwet_moss_tot  ! total-water moss wetness proxy [0-1]
+    real(r8), intent(in) :: fwet_moss_film  ! total-water moss wetness proxy [0-1]
 
     ! With bisection, we need to keep track of three different ci values at any given time
     ! The high, the low and the bisection.
@@ -1364,13 +1364,13 @@ contains
          ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
          can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
          gs0,gs1,gs2, &
-         anet,agross,gs,fval_h,is_moss,fwet_moss_tot)
+         anet,agross,gs,fval_h,is_moss,fwet_moss_film)
     
     call CiFunc(ci_l, &
          ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
          can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
          gs0,gs1,gs2, &
-         anet,agross,gs,fval_l,is_moss,fwet_moss_tot)
+         anet,agross,gs,fval_l,is_moss,fwet_moss_film)
 
     ! It is necessary that our starting points are on opposite sides of the root
     if( nint(fval_h/abs(fval_h)) .eq. nint(fval_l/abs(fval_l)) ) then
@@ -1382,7 +1382,7 @@ contains
             ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
             can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
             gs0,gs1,gs2, &
-            anet,agross,gs,fval_h,is_moss,fwet_moss_tot)
+            anet,agross,gs,fval_h,is_moss,fwet_moss_film)
 
        ! The 2000 Pa upper end is a vascular-scale number that predates any stomata-free
        ! PFT, and it does not always enclose the moss solution, so moss gets its own bound.
@@ -1418,7 +1418,7 @@ contains
        ! deliberately adverse case finishes well inside max_iters.
        if ( is_moss ) then
           ci_l = max(2000._r8, 1.25_r8*(can_co2_ppress + lmr*can_press* &
-               h2o_co2_bl_diffuse_ratio/(gb*MossCO2FilmFactor(fwet_moss_tot))))
+               h2o_co2_bl_diffuse_ratio/(gb*MossCO2FilmFactor(fwet_moss_film))))
        else
           ci_l = 2000._r8
        end if
@@ -1426,7 +1426,7 @@ contains
          ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
          can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk, veg_esat, &
          gs0,gs1,gs2, &
-         anet,agross,gs,fval_l,is_moss,fwet_moss_tot)
+         anet,agross,gs,fval_l,is_moss,fwet_moss_film)
        
        ! It is necessary that our starting points are on opposite sides of the root
        if( nint(fval_h/abs(fval_h)) .eq. nint(fval_l/abs(fval_l)) ) then
@@ -1455,7 +1455,7 @@ contains
             ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
             can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
             gs0,gs1,gs2, &
-            anet,agross,gs,fval_b,is_moss,fwet_moss_tot)
+            anet,agross,gs,fval_b,is_moss,fwet_moss_film)
 
        if(abs(fval_b)<ci_tol) then
           !loop_continue = .false.
@@ -1519,7 +1519,7 @@ contains
        ci,                &  ! out
        solve_iter,        &  ! out
        is_moss,           &  ! in (true selects the moss CO2 pathway)
-       fwet_moss_tot)        ! in (total-water moss wetness proxy; used only when is_moss)
+       fwet_moss_film)       ! in (total-water moss wetness proxy; used only when is_moss)
 
 
     ! ------------------------------------------------------------------------------------
@@ -1531,11 +1531,11 @@ contains
     ! Other arguments or variables may be indicative of scales broader than the LSL.
     !
     ! *** THE PHYSICS HERE IS SELECTED BY THE LOGICAL is_moss ***
-    ! This routine forwards is_moss and fwet_moss_tot to
+    ! This routine forwards is_moss and fwet_moss_film to
     ! CiFunc and CiBisection, where is_moss true selects the moss (stomata-free) CO2
     ! pathway. Only the caller in FatesPlantRespPhotosynthMod decides moss-ness; it passes
     ! is_moss true for a non-vascular PFT, with the patch's total-water moss wetness proxy
-    ! in fwet_moss_tot, which is used only then. See the banner on CiFunc.
+    ! in fwet_moss_film, which is used only then. See the banner on CiFunc.
     ! It also has one moss branch of its own, after the solve, which adds the moss
     ! assimilation-driven conductance (MossDruelConductance) to gs -- see it below.
     ! ------------------------------------------------------------------------------------
@@ -1570,10 +1570,10 @@ contains
     real(r8), intent(out) :: ci               ! intracellular leaf CO2 (Pa)
     integer,  intent(out) :: solve_iter       ! Number of iterations required for the solve
     logical,  intent(in) :: is_moss           ! true for a moss (non-vascular) cohort
-    ! fwet_moss_tot is the total-water moss wetness proxy, used only when is_moss is true.
+    ! fwet_moss_film is the total-water moss wetness proxy, used only when is_moss is true.
     ! Both are forwarded to CiFunc/CiBisection, where is_moss selects the CO2 pathway. See
     ! the banner above.
-    real(r8), intent(in) :: fwet_moss_tot  ! total-water moss wetness proxy [0-1]
+    real(r8), intent(in) :: fwet_moss_film  ! total-water moss wetness proxy [0-1]
     
     ! Important Note on the gas pressures as input arguments.  This photosynthesis scheme will iteratively
     ! solve for the co2 partial pressure at the leaf surface (ie in the stomata). The reference
@@ -1646,7 +1646,7 @@ contains
                ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
                can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
                gs0,gs1,gs2, &
-               anet,agross,gs,fval,is_moss,fwet_moss_tot)
+               anet,agross,gs,fval,is_moss,fwet_moss_film)
           
           ! fval = ci_input - ci_predicted
           ! ci_predicted = ci_input - fval
@@ -1669,7 +1669,7 @@ contains
                ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
                can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
                gs0,gs1,gs2,ci_tol, &
-               anet,agross,gs,ci,solve_iter,is_moss,fwet_moss_tot)
+               anet,agross,gs,ci,solve_iter,is_moss,fwet_moss_film)
           loop_continue = .false.
           exit iter_loop
        end if

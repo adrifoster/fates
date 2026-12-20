@@ -283,6 +283,7 @@ module FatesPatchMod
       procedure :: UpdateMossFwetLiq
       procedure :: UpdateMossFwetTot
       procedure :: MossWetnessScaler
+      procedure :: MossFilmWetness
       procedure :: FreeMemory
       procedure :: Dump
       procedure :: CheckVars
@@ -1075,6 +1076,23 @@ module FatesPatchMod
       MossWetnessScaler = min(1.0_r8, this%fwet_moss_liq/hlm_moss_vcmax_fwet_thresh)
 
     end function MossWetnessScaler
+
+    !===========================================================================
+
+    real(r8) function MossFilmWetness(this)
+      !
+      ! DESCRIPTION:
+      ! The moss wetness that sets the thickness of the water film limiting CO2 supply
+      ! to a moss thallus [0-1].
+      !
+      ! Not yet implemented: returns 0, and nothing calls it.
+
+      ! ARGUMENTS:
+      class(fates_patch_type), intent(in) :: this  ! patch
+
+      MossFilmWetness = 0.0_r8
+
+    end function MossFilmWetness
 
     !===========================================================================
 

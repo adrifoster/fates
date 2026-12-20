@@ -264,7 +264,7 @@ contains
          can_co2_ppress=can_co2_ppress, can_o2_ppress=can_o2_ppress, veg_esat=veg_esat, gb=gb, &
          can_vpress=can_vpress, mm_kco2=mm_kco2, mm_ko2=mm_ko2, co2_cpoint=co2_cpoint, lmr=lmr, &
          ci_tol=ci_tol, agross=agross, gs=gs, anet=anet, c13disc=c13disc, ci=ci, &
-         solve_iter=solve_iter, is_moss=.true., fwet_moss_tot=fwet_moss_dry)
+         solve_iter=solve_iter, is_moss=.true., fwet_moss_film=fwet_moss_dry)
 
     term = MossDruelConductance(agross, ci, co2_cpoint, can_press, vpd_kpa, a1_test, b1_test)
 
@@ -299,7 +299,7 @@ contains
          can_co2_ppress=can_co2_ppress, can_o2_ppress=can_o2_ppress, veg_esat=veg_esat, gb=gb, &
          can_vpress=can_vpress, mm_kco2=mm_kco2, mm_ko2=mm_ko2, co2_cpoint=co2_cpoint, lmr=lmr, &
          ci_tol=ci_tol, agross=agross, gs=gs, anet=anet, c13disc=c13disc, ci=ci, &
-         solve_iter=solve_iter, is_moss=.true., fwet_moss_tot=fwet_moss_wet)
+         solve_iter=solve_iter, is_moss=.true., fwet_moss_film=fwet_moss_wet)
 
     call CiMinMax(this%moss_pft, vcmax, jmax, kp, co2_cpoint, mm_kco2, mm_ko2, &
          can_co2_ppress, can_o2_ppress, can_press, lmr, par_abs, gb, gs0, ci_low_cond, ci_high_cond)
@@ -337,7 +337,7 @@ contains
          can_co2_ppress=can_co2_ppress, can_o2_ppress=can_o2_ppress, veg_esat=veg_esat, gb=gb, &
          can_vpress=can_vpress, mm_kco2=mm_kco2, mm_ko2=mm_ko2, co2_cpoint=co2_cpoint, lmr=lmr, &
          ci_tol=ci_tol, agross=agross, gs=gs, anet=anet, c13disc=c13disc, ci=ci, &
-         solve_iter=solve_iter, is_moss=.false., fwet_moss_tot=fwet_moss_dry)
+         solve_iter=solve_iter, is_moss=.false., fwet_moss_film=fwet_moss_dry)
 
     @assertGreaterThan(agross, 0.0_r8, message="vascular gross assimilation is not positive")
     @assertGreaterThan(ci, co2_cpoint, message="vascular ci is not above the compensation point")
