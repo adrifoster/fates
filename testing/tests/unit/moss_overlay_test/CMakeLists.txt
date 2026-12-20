@@ -15,7 +15,8 @@ set(pfunit_sources
   test_MossFire.pf
   test_MossConductance.pf
   test_MossTrsPredicates.pf
-  test_MossDbhSkips.pf)
+  test_MossDbhSkips.pf
+  test_MossStartupRefusals.pf)
 
 # Every suite above initializes FATES globals through this one module; see its header.
 add_pfunit_ctest(MossOverlay

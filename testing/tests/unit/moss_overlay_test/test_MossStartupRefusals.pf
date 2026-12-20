@@ -1,0 +1,320 @@
+module test_MossStartupRefusals
+  !
+  ! DESCRIPTION:
+  !   Tests the startup refusals that stop a run with a non-vascular (moss) PFT in a
+  !   configuration that would read moss mat height as a tree diameter, or that would
+  !   leave a new moss recruit unable to reproduce.
+  !
+  !   EDPftvarcon::FatesCheckParams must stop a run with moss on and inventory
+  !   initialization on, since an inventory's tree diameters would be stored as moss dbh,
+  !   which is mat height; and a run with moss on and plant hydraulics on, since plant
+  !   hydraulics would read moss sapwood area and rooting depth from mat height as if it
+  !   were a stem diameter. A mirror of each, with no moss PFT and the same switch on,
+  !   shows the refusal is keyed on moss. The passing case with moss on and both
+  !   switches off is test_MossStartupCheck.pf's checkParams_mossFileAsCommitted_passes.
+  !
+  !   PRTInitParamsFatesMod::PRTCheckParams must stop a run in which a moss PFT's
+  !   fates_recruit_seed_dbh_repro_threshold is not below the dbh of a new recruit, the
+  !   dbh h2d_allom gives for the PFT's recruit height. Below the threshold a cohort puts
+  !   none of its growth into reproduction, so a threshold at or above the recruit dbh
+  !   would leave a new moss recruit immature. The threshold tests change nothing but the
+  !   moss column's threshold.
+  !
+  !   Every test runs under the carbon-only PARTEH hypothesis with moss on, in the
+  !   cold-start, no-competition, fixed-biogeography configuration the moss parameter
+  !   file is set up for, with inventory initialization and plant hydraulics off unless
+  !   the test turns one on. The fixture restores prt_params and the host-model switches
+  !   before each test.
+  !
+  use FatesConstantsMod,      only : r8 => fates_r8
+  use FatesConstantsMod,      only : ifalse, itrue
+  use FatesInterfaceTypesMod, only : hlm_parteh_mode
+  use FatesInterfaceTypesMod, only : hlm_use_moss
+  use FatesInterfaceTypesMod, only : hlm_nu_com
+  use FatesInterfaceTypesMod, only : hlm_use_sp
+  use FatesInterfaceTypesMod, only : hlm_use_nocomp
+  use FatesInterfaceTypesMod, only : hlm_use_fixed_biogeog
+  use FatesInterfaceTypesMod, only : hlm_use_inventory_init
+  use FatesInterfaceTypesMod, only : hlm_use_planthydro
+  use PRTGenericMod,          only : prt_carbon_allom_hyp
+  use PRTParametersMod,       only : prt_params
+  use EDPftvarcon,            only : EDPftvarcon_inst
+  use EDPftvarcon,            only : FatesCheckParams
+  use PRTInitParamsFatesMod,  only : PRTCheckParams
+  use FatesAllometryMod,      only : h2d_allom
+  use FatesUnitTestUtils,     only : endrun_msg
+  use MossOverlayFixtureMod,  only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossStartupRefusals
+     integer :: moss_pft ! index of the moss column
+   contains
+     procedure :: setUp
+  end type TestMossStartupRefusals
+
+  ! Soil BGC model for the run. FatesCheckParams reads it only under the CNP hypothesis,
+  ! which these tests do not use; it is set to a valid model anyway, as in
+  ! test_MossCnpStop.pf, so that no nutrient-competition check can fire.
+  character(len=*), parameter :: nu_com_test = 'RD'
+
+  ! Moss reproduction thresholds written over the moss column [cm]. Each is a value a
+  ! vascular column of the moss file carries, so one a parameter file can hold.
+  ! Just below the moss recruit dbh: the arctic cold-deciduous shrub column's value
+  real(r8), parameter :: threshold_just_below = 1.9_r8
+  ! Above the moss recruit dbh: the grass columns' value
+  real(r8), parameter :: threshold_above = 3.0_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossStartupRefusals), intent(inout) :: this
+
+    call InitMossOverlayGlobals()
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+
+    ! Moss on, which the moss parameter file is consistent with, under the carbon-only
+    ! hypothesis the moss growth scheme is written for
+    hlm_parteh_mode = prt_carbon_allom_hyp
+    hlm_use_moss = itrue
+    hlm_nu_com = nu_com_test
+
+    ! A cold-start, no-competition, fixed-biogeography run in full (not SP) mode: the
+    ! configuration the moss parameter file is set up for
+    hlm_use_sp = ifalse
+    hlm_use_nocomp = itrue
+    hlm_use_fixed_biogeog = itrue
+
+    ! Both switches the refusals concern start off, so that each test turns on at most
+    ! one of them
+    hlm_use_inventory_init = ifalse
+    hlm_use_planthydro = ifalse
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  function RecruitDbh(ipft) result(dbh)
+    !
+    ! The dbh of a new recruit of PFT ipft [cm]: the dbh the PFT's height allometry
+    ! gives for its recruit height, fates_recruit_height_min.
+    !
+    integer, intent(in) :: ipft ! PFT index
+    real(r8) :: dbh
+
+    call h2d_allom(EDPftvarcon_inst%hgt_min(ipft), ipft, dbh)
+
+  end function RecruitDbh
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossWithInventoryInit_stops(this)
+    ! FatesCheckParams must stop a run with a moss PFT that initializes vegetation from
+    ! an inventory.
+    !
+    ! hlm_use_inventory_init is on; everything else is as setUp leaves it. Its mirror is
+    ! checkParams_noMossWithInventoryInit_passes.
+    class(TestMossStartupRefusals), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    hlm_use_inventory_init = itrue
+    expected_msg = endrun_msg('Moss (hlm_use_moss) is incompatible with inventory initialization (hlm_use_inventory_init)')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossWithInventoryInit_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_noMossWithInventoryInit_passes(this)
+    ! FatesCheckParams must not stop a run that initializes vegetation from an inventory
+    ! when no PFT is non-vascular.
+    !
+    ! Mirror of checkParams_mossWithInventoryInit_stops, with inventory initialization
+    ! on as there; it differs only in that the moss column is marked vascular in memory
+    ! and hlm_use_moss is off, so that the moss/vascular consistency check passes. It
+    ! fails if the inventory refusal were applied whether or not moss is on.
+    class(TestMossStartupRefusals), intent(inout) :: this
+
+    prt_params%vascular(this%moss_pft) = itrue
+    hlm_use_moss = ifalse
+
+    hlm_use_inventory_init = itrue
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertFalse(anyExceptions(), message="FatesCheckParams stopped an all-vascular run with inventory initialization")
+
+  end subroutine checkParams_noMossWithInventoryInit_passes
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossWithPlantHydro_stops(this)
+    ! FatesCheckParams must stop a run with a moss PFT that uses plant hydraulics.
+    !
+    ! hlm_use_planthydro is on; everything else is as setUp leaves it. Its mirror is
+    ! checkParams_noMossWithPlantHydro_passes.
+    class(TestMossStartupRefusals), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    hlm_use_planthydro = itrue
+    expected_msg = endrun_msg('Moss (hlm_use_moss) is incompatible with plant hydraulics (hlm_use_planthydro)')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossWithPlantHydro_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_noMossWithPlantHydro_passes(this)
+    ! FatesCheckParams must not stop a run that uses plant hydraulics when no PFT is
+    ! non-vascular.
+    !
+    ! Mirror of checkParams_mossWithPlantHydro_stops, with plant hydraulics on as there;
+    ! it differs only in that the moss column is marked vascular in memory and
+    ! hlm_use_moss is off, so that the moss/vascular consistency check passes. It fails
+    ! if the plant-hydraulics refusal were applied whether or not moss is on.
+    class(TestMossStartupRefusals), intent(inout) :: this
+
+    prt_params%vascular(this%moss_pft) = itrue
+    hlm_use_moss = ifalse
+
+    hlm_use_planthydro = itrue
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertFalse(anyExceptions(), message="FatesCheckParams stopped an all-vascular run with plant hydraulics")
+
+  end subroutine checkParams_noMossWithPlantHydro_passes
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine prtCheckParams_mossFileAsCommitted_passes(this)
+    ! PRTCheckParams must not stop a run on the moss parameter file as committed,
+    ! although its vascular columns have reproduction thresholds the moss check would
+    ! refuse.
+    !
+    ! The moss column's fates_recruit_seed_dbh_repro_threshold is 0.001 cm, far below
+    ! its 2 cm recruit dbh. The precondition checks that some vascular column's
+    ! threshold is at or above that column's own recruit dbh (every vascular column of
+    ! the moss file is), so this test fails if the threshold check were applied to
+    ! vascular PFTs as well. The other threshold tests here differ from this one only in
+    ! the moss column's threshold.
+    class(TestMossStartupRefusals), intent(inout) :: this
+
+    integer :: ipft                      ! PFT index
+    logical :: vascular_not_below        ! some vascular column's threshold is at or above its recruit dbh
+
+    vascular_not_below = .false.
+    do ipft = 1, size(prt_params%vascular)
+       if (prt_params%vascular(ipft) == itrue) then
+          if (prt_params%dbh_repro_threshold(ipft) >= RecruitDbh(ipft)) then
+             vascular_not_below = .true.
+          end if
+       end if
+    end do
+    @assertTrue(vascular_not_below, message="precondition: a vascular column's threshold is at or above its recruit dbh")
+
+    call PRTCheckParams(is_master=.true.)
+
+    @assertFalse(anyExceptions(), message="PRTCheckParams stopped a run on the moss file as committed")
+
+  end subroutine prtCheckParams_mossFileAsCommitted_passes
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine prtCheckParams_mossThresholdJustBelowRecruitDbh_passes(this)
+    ! PRTCheckParams must not stop a run whose moss reproduction threshold is below the
+    ! moss recruit dbh, however close to it.
+    !
+    ! The moss column's threshold is 1.9 cm, just below its recruit dbh, which is 2 cm
+    ! at the moss file's parameters; the precondition checks that it is below. The
+    ! recruit dbh is 2 when read in centimeters and its height 0.02 when read in meters,
+    ! so this test fails if the check compared the threshold with the recruit height
+    ! rather than the recruit dbh. Nothing but the moss column's threshold differs from
+    ! prtCheckParams_mossFileAsCommitted_passes.
+    class(TestMossStartupRefusals), intent(inout) :: this
+
+    real(r8) :: recruit_dbh ! dbh of a new moss recruit [cm]
+
+    recruit_dbh = RecruitDbh(this%moss_pft)
+    @assertLessThan(threshold_just_below, recruit_dbh, message="precondition: the threshold is below the recruit dbh")
+
+    prt_params%dbh_repro_threshold(this%moss_pft) = threshold_just_below
+
+    call PRTCheckParams(is_master=.true.)
+
+    @assertFalse(anyExceptions(), message="PRTCheckParams stopped a run whose moss threshold is below the recruit dbh")
+
+  end subroutine prtCheckParams_mossThresholdJustBelowRecruitDbh_passes
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine prtCheckParams_mossThresholdAtRecruitDbh_stops(this)
+    ! PRTCheckParams must stop a run whose moss reproduction threshold equals the moss
+    ! recruit dbh, since a threshold that is not below it leaves a new recruit immature.
+    !
+    ! The moss column's threshold is set to its recruit dbh exactly, computed from the
+    ! moss file's recruit height and height allometry (2 cm), so this test fails if the
+    ! check refused only a threshold strictly above the recruit dbh. Nothing but the moss
+    ! column's threshold differs from prtCheckParams_mossFileAsCommitted_passes.
+    class(TestMossStartupRefusals), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+    real(r8) :: recruit_dbh ! dbh of a new moss recruit [cm]
+
+    recruit_dbh = RecruitDbh(this%moss_pft)
+
+    prt_params%dbh_repro_threshold(this%moss_pft) = recruit_dbh
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require fates_recruit_seed_dbh_repro_threshold below the recruit dbh')
+
+    call PRTCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine prtCheckParams_mossThresholdAtRecruitDbh_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine prtCheckParams_mossThresholdAboveRecruitDbh_stops(this)
+    ! PRTCheckParams must stop a run whose moss reproduction threshold is above the moss
+    ! recruit dbh.
+    !
+    ! The moss column's threshold is 3 cm, above its 2 cm recruit dbh; the precondition
+    ! checks that it is above. Nothing but the moss column's threshold differs from
+    ! prtCheckParams_mossFileAsCommitted_passes.
+    class(TestMossStartupRefusals), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+    real(r8) :: recruit_dbh ! dbh of a new moss recruit [cm]
+
+    recruit_dbh = RecruitDbh(this%moss_pft)
+    @assertGreaterThan(threshold_above, recruit_dbh, message="precondition: the threshold is above the recruit dbh")
+
+    prt_params%dbh_repro_threshold(this%moss_pft) = threshold_above
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require fates_recruit_seed_dbh_repro_threshold below the recruit dbh')
+
+    call PRTCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine prtCheckParams_mossThresholdAboveRecruitDbh_stops
+
+end module test_MossStartupRefusals
