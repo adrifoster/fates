@@ -9,6 +9,7 @@ program FatesTestFuel
   use SFFireWeatherMod,            only : fire_weather
   use SFNesterovMod,               only : nesterov_index
   use FatesFuelMod,                only : fuel_type
+  use FatesFuelMod,                only : MoistureOfExtinction
   use FatesInterfaceTypesMod,      only : num_fuel_classes
   use FatesInterfaceTypesMod,      only : hlm_moss_fuel_moisture_live_intercept
   use FatesInterfaceTypesMod,      only : hlm_moss_fuel_moisture_live_slope
@@ -16,6 +17,7 @@ program FatesTestFuel
   use FatesInterfaceTypesMod,      only : hlm_moss_fuel_moisture_dead_slope
   use SFParamsMod,                 only : SF_val_SAV, SF_val_drying_ratio
   use SFParamsMod,                 only : SF_val_FBD
+  use FatesTestMossBucketMod,      only : n_moss_types, RunMossBucket
   
   implicit none
   
@@ -37,9 +39,15 @@ program FatesTestFuel
   real(r8),                          allocatable :: fuel_SAV(:)          ! fuel surface area to volume ratio [/cm]
   real(r8),                          allocatable :: fuel_moisture(:,:)   ! fuel moisture [m3/m3]
   real(r8),                          allocatable :: fuel_MEF(:,:)        ! fuel moisture of extinction [m3/m3
+  real(r8),                          allocatable :: class_moisture(:,:,:)  ! fuel moisture of each litter class, per moss type [m3/m3]
+  real(r8),                          allocatable :: class_eff_moisture(:,:,:) ! effective fuel moisture (moisture/MEF) of each litter class, per moss type [-]
+  real(r8),                          allocatable :: fwet_moss(:,:)       ! moss wetness proxy, per moss type [0-1]
+  real(r8),                          allocatable :: snowpack(:)          ! snowpack at the end of each day [mm]
+  integer                                        :: m                    ! moss type index
   character(len=100),                allocatable :: fuel_names(:)        ! names of fuel models
   character(len=2),                  allocatable :: carriers(:)          ! carriers of fuel models
   integer                                        :: i, f                 ! looping indices
+  integer                                        :: c                    ! litter class index
   integer, dimension(3)                          :: fuel_models          ! fuel models to test
   integer                                        :: num_fuel_models      ! number of fuel models to test
   
@@ -47,11 +55,14 @@ program FatesTestFuel
   integer,          parameter :: n_days = 365             ! number of days to run simulation
   character(len=*), parameter :: out_file = 'fuel_out.nc' ! output file 
   ! Moss fuel moisture is diagnosed from the moss wetness proxy rather than from the Nesterov
-  ! index. This test only records the loading-weighted non-trunk average moisture, so holding
-  ! the proxy fixed simply contributes a constant moss term to that average, leaving the
-  ! plotted signal driven by the NI-dependent classes. The sweep over the proxy, and the
-  ! assertions on it, live in the fire_fuel unit test.
-  real(r8),         parameter :: test_fwet_moss = 0.5_r8  ! moss wetness proxy for the functional test [0-1]
+  ! index. Here the proxy comes from the daily snowpack and moss water bucket in
+  ! FatesTestMossBucketMod, driven by the DATM weather and run for two moss types
+  ! (feathermoss and sphagnum) that differ only in the size of their water store. Under
+  ! the moss fuel moisture coefficients below, and the moss SAV of 66 /cm in
+  ! fates_params_moss.json (which sets the moss moisture of extinction through
+  ! MoistureOfExtinction), both moss classes reach extinction at fwet_moss = 0.354. The
+  ! per-class effective moisture output (moisture/MEF, crossing 1 at extinction) shows when
+  ! each moss type does, independently of the Nesterov index that drives every other class.
   ! The moss fuel moisture coefficients normally arrive from the CTSM namelist, which no
   ! standalone driver reads, so they must be set by hand here. These are the CTSM namelist
   ! defaults (bld/namelist_files/namelist_defaults_ctsm.xml). hlm_moss_max_burn_frac is not
@@ -91,6 +102,10 @@ program FatesTestFuel
   allocate(NI(n_days))
   allocate(fuel_moisture(n_days, num_fuel_models))
   allocate(fuel_MEF(n_days, num_fuel_models))
+  allocate(class_moisture(n_days, num_fuel_classes, n_moss_types))
+  allocate(class_eff_moisture(n_days, num_fuel_classes, n_moss_types))
+  allocate(fwet_moss(n_days, n_moss_types))
+  allocate(snowpack(n_days))
   allocate(fuel_loading(num_fuel_classes, num_fuel_models))
   allocate(frac_loading(num_fuel_classes, num_fuel_models))
   allocate(fuel_BD(num_fuel_models))
@@ -132,23 +147,43 @@ program FatesTestFuel
         
   end do
   
+  ! moss wetness proxy for each moss type
+  call RunMossBucket(temp_degC, precip, rh, fwet_moss, snowpack)
+  
   ! run on time steps
   do i = 1, n_days
     call fireWeather%UpdateIndex(temp_degC(i), precip(i), rh(i), wind(i))
     NI(i) = fireWeather%fire_weather_index
     
-    ! calculate fuel moisture [m3/m3]
+    ! calculate fuel moisture [m3/m3]; the loading-weighted per-fuel-model averages are
+    ! recorded for feathermoss (moss type 1)
     do f = 1, num_fuel_models
-      call fuel(f)%UpdateFuelMoisture(SF_val_SAV, SF_val_drying_ratio, test_fwet_moss,   &
+      call fuel(f)%UpdateFuelMoisture(SF_val_SAV, SF_val_drying_ratio, fwet_moss(i, 1),   &
         fireWeather)
       fuel_moisture(i, f) = fuel(f)%average_moisture_notrunks
       fuel_MEF(i, f) = fuel(f)%MEF_notrunks
+    end do
+    
+    ! per-class moisture depends on SAV, the drying ratio, NI, the moss proxy and the moss
+    ! coefficients, but not on the fuel model, so take it from the first one, rerun with
+    ! each moss type's proxy. That model must have nonzero loading, since
+    ! UpdateFuelMoisture otherwise zeroes effective_moisture. fuel_type stores only
+    ! moisture/MEF, so moisture is recovered here. Only the moss classes differ between
+    ! moss types.
+    do m = 1, n_moss_types
+      call fuel(1)%UpdateFuelMoisture(SF_val_SAV, SF_val_drying_ratio, fwet_moss(i, m),   &
+        fireWeather)
+      do c = 1, num_fuel_classes
+        class_eff_moisture(i, c, m) = fuel(1)%effective_moisture(c)
+        class_moisture(i, c, m) = fuel(1)%effective_moisture(c)*MoistureOfExtinction(SF_val_SAV(c))
+      end do
     end do
   end do 
   
   ! write out data
   call WriteFireData(out_file, n_days, num_fuel_models, temp_degC, precip, rh, NI,       &
     fuel_loading, frac_loading, fuel_BD, fuel_SAV, non_trunk_loading, fuel_moisture,         &
-    fuel_MEF, fuel_models, carriers)
+    fuel_MEF, fuel_models, carriers, class_moisture, fwet_moss,   &
+    class_eff_moisture, n_moss_types)
   
 end program FatesTestFuel

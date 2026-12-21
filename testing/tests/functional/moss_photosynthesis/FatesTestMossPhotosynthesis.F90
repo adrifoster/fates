@@ -12,14 +12,26 @@ program FatesTestMossPhotosynthesis
   !       -> LeafLayerPhotosynthesis(..., is_moss, fwet_moss_tot)
   !
   !   The moss wetness scaler comes from fates_patch_type%MossWetnessScaler and the CO2
-  !   water-film factor is applied inside the moss path of CiFunc. The liquid and total
-  !   wetness proxies are set equal (no frozen soil, no canopy snow).
+  !   water-film factor is applied inside the moss path of CiFunc. In experiments A-D the
+  !   liquid and total wetness proxies are set equal (no frozen soil, no canopy snow).
   !
   !   Experiments (moss PFT, with a vascular C3 grass PFT for reference):
   !     A. fwet sweep at reference conditions, moss respiration scaling on and off
   !     B. fwet x absorbed PAR
   !     C. fwet x leaf temperature
   !     D. fwet x leaf boundary-layer resistance
+  !     E. a season of daily moss GPP at the BONA site, for feathermoss and sphagnum
+  !
+  !   Experiment E drives the leaf hourly through the year in the DATM forcing file. The
+  !   wetness proxies come from the daily snowpack and moss water bucket in
+  !   FatesTestMossBucketMod: the total proxy is the bucket value (1 while snow lies),
+  !   and the liquid proxy is the bucket value on snow-free days above 0 degC and 0
+  !   otherwise, because frozen or buried moss is inactive. Light is clear-sky PAR from
+  !   the solar geometry at the site, and is zero while snow lies, because snow deeper
+  !   than the moss fully occludes photosynthesis. The leaf is at the daily air
+  !   temperature and relative humidity.
+  !
+  !   Usage: FATES_mosspsn_exe <parameter file> <DATM file>
   !
   !   Requires a parameter file with a non-vascular PFT (fates_params_moss.json).
   !
@@ -45,6 +57,9 @@ program FatesTestMossPhotosynthesis
   use FatesUnitTestIOMod,          only : OpenNCFile, CloseNCFile, RegisterNCDims
   use FatesUnitTestIOMod,          only : RegisterVar, EndNCDef, WriteVar
   use FatesUnitTestIOMod,          only : type_double, type_int
+  use FatesTestFireMod,            only : ReadDatmData
+  use FatesTestMossBucketMod,      only : n_moss_types, RunMossBucket
+  use FatesConstantsMod,           only : pi_const, rad_per_deg
 
   implicit none
 
@@ -52,12 +67,16 @@ program FatesTestMossPhotosynthesis
   character(len=*), parameter :: out_file = 'moss_photosynthesis_out.nc'
 
   ! Host (CTSM namelist) settings no standalone driver reads. Moss values are the moss
-  ! design-spec defaults; the photosynthesis switches are FATES's usual CTSM defaults.
+  ! design-spec defaults. The stomatal and acclimation switches are not the CTSM defaults
+  ! (ballberry1987, nonacclimating): the grass reference uses Medlyn, and acclimation is on
+  ! with growth and home temperatures held fixed so the temperature sweep is an
+  ! instantaneous response of a leaf acclimated to acclim_tempc.
   real(r8), parameter :: vcmax_thresh   = 0.6_r8    ! fwet at which moss vcmax is unscaled
   real(r8), parameter :: co2_film_min   = 1.0e-6_r8 ! floor on moss CO2 film factor
-  integer,  parameter :: stomatal_model = 1         ! Ball-Berry (only affects the vascular PFT)
+  integer,  parameter :: stomatal_model = 2         ! Medlyn (only affects the vascular PFT)
   integer,  parameter :: stomatal_assim = 1         ! net assimilation
-  integer,  parameter :: tempsens_model = 0         ! no temperature acclimation
+  integer,  parameter :: tempsens_model = 1         ! Kumarathunge et al. 2019 temperature acclimation
+  real(r8), parameter :: acclim_tempc = 15.0_r8     ! fixed growth and home temperature for acclimation [degC]
   integer,  parameter :: dayl_switch    = 1
 
   ! reference conditions
@@ -80,6 +99,20 @@ program FatesTestMossPhotosynthesis
   real(r8), parameter :: rb_vals(n_rb) = (/10.0_r8, 25.0_r8, 50.0_r8, 100.0_r8, 200.0_r8/)
   integer,  parameter :: n_resp = 2                     ! 1 = scaling on, 2 = off
 
+  ! E. seasonal run: clear-sky light at the BONA site and daily totals
+  real(r8), parameter :: site_lat = 64.7_r8             ! latitude of the BONA site [degrees N]
+  real(r8), parameter :: max_declination = 23.44_r8     ! amplitude of the solar declination [degrees]
+  real(r8), parameter :: days_per_year = 365.0_r8       ! days in the declination cycle
+  real(r8), parameter :: deg_per_hour = 15.0_r8         ! hour angle per hour from solar noon [degrees]
+  real(r8), parameter :: solar_const = 1361.0_r8        ! solar constant [W m-2]
+  real(r8), parameter :: par_frac = 0.45_r8             ! fraction of shortwave that is PAR [-]
+  real(r8), parameter :: umol_per_joule = 4.57_r8       ! PAR photons per unit PAR energy [umol J-1]
+  real(r8), parameter :: transmissivity = 0.7_r8        ! clear-sky atmospheric transmissivity at the zenith [-]
+  real(r8), parameter :: leaf_absorptance = 0.85_r8     ! fraction of incident PAR absorbed by the moss [-]
+  integer,  parameter :: hours_per_day = 24             ! hourly leaf calculation
+  real(r8), parameter :: sec_per_hour = 3600.0_r8       ! seconds in an hour
+  real(r8), parameter :: gC_per_umolC = 12.011e-6_r8    ! mass of a micromole of carbon [g]
+
   ! LOCALS:
   character(len=:), allocatable :: param_file
   type(fates_patch_type) :: patch
@@ -101,6 +134,15 @@ program FatesTestMossPhotosynthesis
   real(r8) :: vcmax, agross, anet, lmr, ci
   integer  :: iter
   integer  :: i, j, k
+  ! E (day, moss_type) and (day)
+  character(len=:), allocatable :: datm_file
+  real(r8), allocatable :: temp_degC(:), precip(:), rh_pct(:), wind(:)
+  real(r8), allocatable :: E_fwet_tot(:,:), E_fwet_liq(:,:)
+  real(r8), allocatable :: E_gpp(:,:), E_anet(:,:), E_lmr(:,:)
+  real(r8), allocatable :: E_par(:), E_snow(:)
+  integer,  allocatable :: E_buried(:)
+  integer  :: n_days, d, h, m
+  real(r8) :: declination, hour_angle, cos_zenith, par_abs
 
   ! read parameter file
   param_file = command_line_arg(1)
@@ -151,7 +193,7 @@ program FatesTestMossPhotosynthesis
       hlm_moss_scale_resp_by_fwet = ifalse
     end if
     do i = 1, n_fwet
-      call Leaf(moss_pft, .true., fwet(i), ref_par, ref_tempc, ref_rh, ref_rb,           &
+      call Leaf(moss_pft, .true., fwet(i), fwet(i), ref_par, ref_tempc, ref_rh, ref_rb,  &
         A_vcmax(i,k), A_agross(i,k), A_anet(i,k), A_lmr(i,k), A_ci(i,k), A_iter(i,k))
       if (k == 1) then
         patch%fwet_moss_liq = fwet(i)
@@ -164,34 +206,90 @@ program FatesTestMossPhotosynthesis
   hlm_moss_scale_resp_by_fwet = itrue
 
   ! vascular grass reference
-  call Leaf(grass_pft, .false., 0.0_r8, ref_par, ref_tempc, ref_rh, ref_rb,              &
+  call Leaf(grass_pft, .false., 0.0_r8, 0.0_r8, ref_par, ref_tempc, ref_rh, ref_rb,      &
     G_vcmax(1), G_agross(1), G_anet(1), G_lmr(1), ci, iter)
 
   ! B. fwet x PAR
   do j = 1, n_par
     do i = 1, n_fwet
-      call Leaf(moss_pft, .true., fwet(i), par(j), ref_tempc, ref_rh, ref_rb,            &
+      call Leaf(moss_pft, .true., fwet(i), fwet(i), par(j), ref_tempc, ref_rh, ref_rb,   &
         vcmax, B_agross(i,j), B_anet(i,j), lmr, ci, iter)
     end do
-    call Leaf(grass_pft, .false., 0.0_r8, par(j), ref_tempc, ref_rh, ref_rb,             &
+    call Leaf(grass_pft, .false., 0.0_r8, 0.0_r8, par(j), ref_tempc, ref_rh, ref_rb,     &
       vcmax, agross, G_par_anet(j), lmr, ci, iter)
   end do
 
   ! C. fwet x temperature
   do j = 1, n_temp
     do i = 1, n_fwet
-      call Leaf(moss_pft, .true., fwet(i), ref_par, tempc(j), ref_rh, ref_rb,            &
+      call Leaf(moss_pft, .true., fwet(i), fwet(i), ref_par, tempc(j), ref_rh, ref_rb,   &
         vcmax, C_agross(i,j), C_anet(i,j), lmr, ci, iter)
     end do
-    call Leaf(grass_pft, .false., 0.0_r8, ref_par, tempc(j), ref_rh, ref_rb,             &
+    call Leaf(grass_pft, .false., 0.0_r8, 0.0_r8, ref_par, tempc(j), ref_rh, ref_rb,     &
       vcmax, agross, G_temp_anet(j), lmr, ci, iter)
   end do
 
   ! D. fwet x boundary-layer resistance
   do j = 1, n_rb
     do i = 1, n_fwet
-      call Leaf(moss_pft, .true., fwet(i), ref_par, ref_tempc, ref_rh, rb_vals(j),       &
+      call Leaf(moss_pft, .true., fwet(i), fwet(i), ref_par, ref_tempc, ref_rh, rb_vals(j), &
         vcmax, D_agross(i,j), D_anet(i,j), lmr, ci, iter)
+    end do
+  end do
+
+  ! E. a season of daily moss GPP, driven hourly (respiration scaling on)
+  datm_file = command_line_arg(2)
+  call ReadDatmData(datm_file, temp_degC, precip, rh_pct, wind)
+  n_days = size(temp_degC)
+  allocate(E_fwet_tot(n_days, n_moss_types), E_fwet_liq(n_days, n_moss_types))
+  allocate(E_gpp(n_days, n_moss_types), E_anet(n_days, n_moss_types), E_lmr(n_days, n_moss_types))
+  allocate(E_par(n_days), E_snow(n_days), E_buried(n_days))
+
+  ! total proxy: the bucket value, which is 1 while snow lies
+  call RunMossBucket(temp_degC, precip, rh_pct, E_fwet_tot, E_snow)
+
+  E_gpp(:,:) = 0.0_r8
+  E_anet(:,:) = 0.0_r8
+  E_lmr(:,:) = 0.0_r8
+  E_par(:) = 0.0_r8
+  do d = 1, n_days
+
+    ! liquid proxy: frozen or snow-buried moss is inactive
+    if (E_snow(d) > 0.0_r8) then
+      E_buried(d) = 1
+    else
+      E_buried(d) = 0
+    end if
+    if (temp_degC(d) <= 0.0_r8 .or. E_buried(d) == 1) then
+      E_fwet_liq(d,:) = 0.0_r8
+    else
+      E_fwet_liq(d,:) = E_fwet_tot(d,:)
+    end if
+
+    declination = max_declination*rad_per_deg*sin(2.0_r8*pi_const*(284.0_r8 + real(d, r8))/days_per_year)
+
+    do h = 0, hours_per_day - 1
+
+      ! clear-sky absorbed PAR at the middle of the hour (local solar time); none reaches
+      ! the moss while snow lies
+      hour_angle = deg_per_hour*rad_per_deg*(real(h, r8) + 0.5_r8 - 12.0_r8)
+      cos_zenith = sin(site_lat*rad_per_deg)*sin(declination) +                         &
+        cos(site_lat*rad_per_deg)*cos(declination)*cos(hour_angle)
+      if (cos_zenith > 0.0_r8 .and. E_buried(d) == 0) then
+        par_abs = leaf_absorptance*par_frac*umol_per_joule*solar_const*cos_zenith*        &
+          transmissivity**(1.0_r8/cos_zenith)
+      else
+        par_abs = 0.0_r8
+      end if
+      E_par(d) = E_par(d) + par_abs/real(hours_per_day, r8)
+
+      do m = 1, n_moss_types
+        call Leaf(moss_pft, .true., E_fwet_liq(d,m), E_fwet_tot(d,m), par_abs,           &
+          temp_degC(d), rh_pct(d)/100.0_r8, ref_rb, vcmax, agross, anet, lmr, ci, iter)
+        E_gpp(d,m) = E_gpp(d,m) + agross*sec_per_hour*gC_per_umolC
+        E_anet(d,m) = E_anet(d,m) + anet*sec_per_hour*gC_per_umolC
+        E_lmr(d,m) = E_lmr(d,m) + lmr*sec_per_hour*gC_per_umolC
+      end do
     end do
   end do
 
@@ -201,14 +299,15 @@ contains
 
   !=======================================================================================
 
-  subroutine Leaf(ft, is_moss, fwet_in, par_abs, leaf_tempc, rh, rb,                      &
+  subroutine Leaf(ft, is_moss, fwet_liq_in, fwet_tot_in, par_abs, leaf_tempc, rh, rb,     &
       vcmax_out, agross_out, anet_out, lmr_out, ci_out, iter_out)
     !
     ! One canopy-top leaf layer, following FatesPlantRespPhotosynthMod
     !
     integer,  intent(in)  :: ft          ! PFT index
     logical,  intent(in)  :: is_moss     ! moss CO2 pathway?
-    real(r8), intent(in)  :: fwet_in     ! moss wetness proxy (liquid = total) [0-1]
+    real(r8), intent(in)  :: fwet_liq_in ! moss liquid-water wetness proxy, for the wetness scaler [0-1]
+    real(r8), intent(in)  :: fwet_tot_in ! moss total-water wetness proxy, for the CO2 film [0-1]
     real(r8), intent(in)  :: par_abs     ! absorbed PAR [umol photons/m2/s]
     real(r8), intent(in)  :: leaf_tempc  ! leaf temperature [degC]
     real(r8), intent(in)  :: rh          ! relative humidity [0-1]
@@ -232,8 +331,8 @@ contains
     call LeafLayerMaintenanceRespiration_Ryan_1991(lnc_top, 1.0_r8, ft, veg_tempk, lmr_out)
 
     if (is_moss) then
-      patch%fwet_moss_liq = fwet_in
-      patch%fwet_moss_tot = fwet_in
+      patch%fwet_moss_liq = fwet_liq_in
+      patch%fwet_moss_tot = fwet_tot_in
       scaler = patch%MossWetnessScaler()
       if (hlm_moss_scale_resp_by_fwet == itrue) lmr_out = lmr_out*scaler
     else
@@ -242,12 +341,12 @@ contains
 
     call LeafLayerBiophysicalRates(ft, EDPftvarcon_inst%vcmax25top(ft,1),                &
       param_derived%jmax25top(ft,1), param_derived%kp25top(ft,1), 1.0_r8, veg_tempk,     &
-      1.0_r8, veg_tempk, veg_tempk, 1.0_r8, scaler, vcmax_out, jmax, kp, gs0, gs1, gs2)
+      1.0_r8, acclim_tempc + tfrz, acclim_tempc + tfrz, 1.0_r8, scaler, vcmax_out, jmax, kp, gs0, gs1, gs2)
 
     call LeafLayerPhotosynthesis(par_abs, ft, vcmax_out, jmax, kp, gs0, gs1, gs2,        &
       veg_tempk, can_press, co2_ppress, o2_ppress, veg_esat, gb_mol, can_vpress,         &
       mm_kco2, mm_ko2, co2_cpoint, lmr_out, ci_tol, agross_out, gs, anet_out, c13disc,   &
-      ci_out, iter_out, is_moss, fwet_in)
+      ci_out, iter_out, is_moss, fwet_tot_in)
 
   end subroutine Leaf
 
@@ -258,6 +357,7 @@ contains
     integer :: ncid, dimIDs(6)
     integer :: id_fwet, id_par, id_temp, id_rb, id_resp, id_scalar
     integer :: id(30)
+    integer :: dimIDs_E(2), id_E(9)
     character(len=20) :: dim_names(6)
     character(len=20), parameter :: an(2) = [character(len=20) :: 'units', 'long_name']
 
@@ -331,6 +431,27 @@ contains
     call RegisterVar(ncid, 'vcmax_thresh', dimIDs(6:6), type_double, an,                 &
       [character(len=150) :: '', 'moss vcmax wetness threshold'], 2, id(25))
 
+    ! E. seasonal run
+    call RegisterNCDims(ncid, [character(len=20) :: 'day', 'moss_type'], (/n_days, n_moss_types/), 2, dimIDs_E)
+    call RegisterVar(ncid, 'fwet_tot', dimIDs_E, type_double, an,                         &
+      [character(len=150) :: '', 'moss total-water wetness proxy (moss_type 1 = feathermoss, 2 = sphagnum)'], 2, id_E(1))
+    call RegisterVar(ncid, 'fwet_liq', dimIDs_E, type_double, an,                         &
+      [character(len=150) :: '', 'moss liquid-water wetness proxy (moss_type 1 = feathermoss, 2 = sphagnum)'], 2, id_E(2))
+    call RegisterVar(ncid, 'daily_gpp', dimIDs_E, type_double, an,                        &
+      [character(len=150) :: 'gC m-2 leaf day-1', 'moss daily gross assimilation (moss_type 1 = feathermoss, 2 = sphagnum)'], 2, id_E(3))
+    call RegisterVar(ncid, 'daily_anet', dimIDs_E, type_double, an,                       &
+      [character(len=150) :: 'gC m-2 leaf day-1', 'moss daily net assimilation (moss_type 1 = feathermoss, 2 = sphagnum)'], 2, id_E(4))
+    call RegisterVar(ncid, 'daily_lmr', dimIDs_E, type_double, an,                        &
+      [character(len=150) :: 'gC m-2 leaf day-1', 'moss daily leaf maintenance respiration (moss_type 1 = feathermoss, 2 = sphagnum)'], 2, id_E(5))
+    call RegisterVar(ncid, 'air_temp', dimIDs_E(1:1), type_double, an,                    &
+      [character(len=150) :: 'degC', 'daily air temperature (also the leaf temperature)'], 2, id_E(6))
+    call RegisterVar(ncid, 'daily_par', dimIDs_E(1:1), type_double, an,                   &
+      [character(len=150) :: 'umol m-2 s-1', 'daily mean clear-sky absorbed PAR (zero under snow)'], 2, id_E(7))
+    call RegisterVar(ncid, 'snowpack', dimIDs_E(1:1), type_double, an,                    &
+      [character(len=150) :: 'mm', 'snowpack at the end of the day'], 2, id_E(8))
+    call RegisterVar(ncid, 'snow_buried', dimIDs_E(1:1), type_int, an,                    &
+      [character(len=150) :: '', '1 = moss buried by snow, 0 = snow-free'], 2, id_E(9))
+
     call EndNCDef(ncid)
 
     call WriteVar(ncid, id_fwet, fwet)
@@ -363,6 +484,15 @@ contains
     call WriteVar(ncid, id(23), (/ref_tempc/))
     call WriteVar(ncid, id(24), (/ref_rb/))
     call WriteVar(ncid, id(25), (/vcmax_thresh/))
+    call WriteVar(ncid, id_E(1), E_fwet_tot)
+    call WriteVar(ncid, id_E(2), E_fwet_liq)
+    call WriteVar(ncid, id_E(3), E_gpp)
+    call WriteVar(ncid, id_E(4), E_anet)
+    call WriteVar(ncid, id_E(5), E_lmr)
+    call WriteVar(ncid, id_E(6), temp_degC)
+    call WriteVar(ncid, id_E(7), E_par)
+    call WriteVar(ncid, id_E(8), E_snow)
+    call WriteVar(ncid, id_E(9), E_buried)
 
     call CloseNCFile(ncid)
 

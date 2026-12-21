@@ -112,7 +112,8 @@ module FatesTestFireMod
 
     subroutine WriteFireData(out_file, nsteps, nfuelmods, temp_degC, precip, rh, NI,     &
       loading, frac_loading, fuel_BD, fuel_SAV, non_trunk_loading, fuel_moisture,            &
-      fuel_MEF, fuel_models, carriers)
+      fuel_MEF, fuel_models, carriers, class_moisture, fwet_moss, class_eff_moisture,   &
+      nmosstypes)
       !
       ! DESCRIPTION:
       ! writes out data from the unit test
@@ -135,14 +136,19 @@ module FatesTestFireMod
       real(r8),           intent(in) :: fuel_SAV(:)
       integer,            intent(in) :: fuel_models(:)
       character(len=2),   intent(in) :: carriers(:)
+      real(r8),           intent(in) :: class_moisture(:,:,:) ! fuel moisture of each litter class (time, litter_class, moss_type) [m3/m3]
+      real(r8),           intent(in) :: fwet_moss(:,:)        ! moss wetness proxy (time, moss_type) [0-1]
+      real(r8),           intent(in) :: class_eff_moisture(:,:,:) ! effective fuel moisture (moisture/MEF) of each litter class (time, litter_class, moss_type) [-]
+      integer,            intent(in) :: nmosstypes            ! number of moss types
       
       ! LOCALS:
       integer, allocatable :: time_index(:) ! array of time index
       integer, allocatable :: litter_index(:) ! array of litter class index
+      integer, allocatable :: moss_index(:)   ! array of moss type index
       integer              :: ncid         ! netcdf id
       integer              :: i            ! looping index
-      character(len=20)    :: dim_names(3) ! dimension names
-      integer              :: dimIDs(3)    ! dimension IDs
+      character(len=20)    :: dim_names(4) ! dimension names
+      integer              :: dimIDs(4)    ! dimension IDs
       ! variable IDS
       integer              :: timeID, litterID
       integer              :: modID
@@ -153,6 +159,8 @@ module FatesTestFireMod
       integer              :: BDID, SAVID
       integer              :: moistID
       integer              :: cID, mefID
+      integer              :: class_moistID, fwetID
+      integer              :: class_eff_moistID, mossID
       
       ! create time indices
       allocate(time_index(nsteps))
@@ -166,14 +174,20 @@ module FatesTestFireMod
         litter_index(i) = i
       end do
       
+      ! create moss type indices
+      allocate(moss_index(nmosstypes))
+      do i = 1, nmosstypes
+        moss_index(i) = i
+      end do
+      
       ! dimension names
-      dim_names = [character(len=20) :: 'time', 'litter_class', 'fuel_model']
+      dim_names = [character(len=20) :: 'time', 'litter_class', 'fuel_model', 'moss_type']
 
       ! open file
       call OpenNCFile(trim(out_file), ncid, 'readwrite')
 
       ! register dimensions
-      call RegisterNCDims(ncid, dim_names, (/nsteps, num_fuel_classes, nfuelmods/), 3, dimIDs)
+      call RegisterNCDims(ncid, dim_names, (/nsteps, num_fuel_classes, nfuelmods, nmosstypes/), 4, dimIDs)
 
       ! first register dimension variables
       
@@ -193,6 +207,11 @@ module FatesTestFireMod
       call RegisterVar(ncid, 'fuel_model', dimIDs(3:3), type_int,     &
         [character(len=20)  :: 'units', 'long_name'],                 &
         [character(len=150) :: '', 'fuel model index'], 2, modID)
+
+      ! register moss types
+      call RegisterVar(ncid, 'moss_type', dimIDs(4:4), type_int,     &
+        [character(len=20)  :: 'units', 'long_name'],                &
+        [character(len=150) :: '', 'moss type (1 = feathermoss, 2 = sphagnum)'], 2, mossID)
 
       ! then register actual variables
     
@@ -231,6 +250,25 @@ module FatesTestFireMod
         [character(len=20)  :: 'coordinates', 'units', 'long_name'],                   &
         [character(len=150) :: 'time fuel_model', 'm3 m-3', 'average fuel moisture'],  &                                                  
         3, moistID)
+        
+      ! register per-class fuel moisture
+      call RegisterVar(ncid, 'class_moisture', dimIDs((/1, 2, 4/)), type_double,              &
+        [character(len=20)  :: 'coordinates', 'units', 'long_name'],                          &
+        [character(len=150) :: 'time litter_class moss_type', 'm3 m-3', 'fuel moisture by litter class'], &
+        3, class_moistID)
+        
+      ! register per-class effective fuel moisture
+      call RegisterVar(ncid, 'class_effective_moisture', dimIDs((/1, 2, 4/)), type_double,   &
+        [character(len=20)  :: 'coordinates', 'units', 'long_name'],                 &
+        [character(len=150) :: 'time litter_class moss_type', '',                    &
+          'fuel moisture / moisture of extinction by litter class (1 = moisture of extinction, > 1 does not burn)'], &
+        3, class_eff_moistID)
+        
+      ! register moss wetness proxy
+      call RegisterVar(ncid, 'fwet_moss', dimIDs((/1, 4/)), type_double,      &
+        [character(len=20)  :: 'coordinates', 'units', 'long_name'],     &
+        [character(len=150) :: 'time moss_type', '', 'moss wetness proxy'],   &
+        3, fwetID)
         
       ! register fuel MEF
       call RegisterVar(ncid, 'fuel_MEF', (/dimIDs(1), dimIDs(3)/), type_double,   &
@@ -276,6 +314,7 @@ module FatesTestFireMod
       call WriteVar(ncid, timeID, time_index)
       call WriteVar(ncid, litterID, litter_index)
       call WriteVar(ncid, modID, fuel_models(:))
+      call WriteVar(ncid, mossID, moss_index)
       call WriteVar(ncid, cID, carriers(:))
       call WriteVar(ncid, tempID, temp_degC(:))
       call WriteVar(ncid, precipID, precip(:))
@@ -288,6 +327,9 @@ module FatesTestFireMod
       call WriteVar(ncid, BDID, fuel_BD(:))
       call WriteVar(ncid, SAVID, fuel_SAV(:))
       call WriteVar(ncid, mefID, fuel_MEF(:,:))
+      call WriteVar(ncid, class_moistID, class_moisture(:,:,:))
+      call WriteVar(ncid, fwetID, fwet_moss(:,:))
+      call WriteVar(ncid, class_eff_moistID, class_eff_moisture(:,:,:))
  
       call CloseNCFile(ncid)
 

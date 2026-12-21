@@ -3,13 +3,17 @@ Concrete class for running the moss photosynthesis functional test for FATES.
 
 Plots moss leaf-level photosynthesis (gross, net, respiration) against the moss wetness
 proxy, and its interaction with light, temperature and boundary-layer resistance, with a
-vascular C3 grass for reference.
+vascular C3 grass for reference. A seasonal run at the BONA site shows daily moss GPP for
+feathermoss and sphagnum following the moss wetness proxies through the year.
 """
 import os
 import numpy as np
 import xarray as xr
 import matplotlib.pyplot as plt
 from framework.functional_test import FunctionalTest
+
+# moss_type order written by the driver, with one colour per moss type
+_MOSS_TYPES = [("feathermoss", "#2C778A"), ("sphagnum", "#CC9728")]
 
 
 def _style(axis):
@@ -52,6 +56,7 @@ class MossPhotosynthesisTest(FunctionalTest):
                           "moss_anet_fwet_temp", save_figs, plot_dir)
         self.plot_rb(dat, save_figs, plot_dir)
         self.plot_vs_grass(dat, save_figs, plot_dir)
+        self.plot_seasonal(dat, save_figs, plot_dir)
 
     @staticmethod
     def conditions(dat: xr.Dataset) -> str:
@@ -83,6 +88,15 @@ class MossPhotosynthesisTest(FunctionalTest):
         print(f"  grass reference: Agross = {_scalar(dat, 'grass_agross'):.2f}, "
               f"Anet = {_scalar(dat, 'grass_anet'):.2f}, lmr = {_scalar(dat, 'grass_lmr'):.3f}, "
               f"vcmax = {_scalar(dat, 'grass_vcmax'):.1f} umol/m2/s")
+        snow_free = dat.snow_buried.values == 0
+        print(f"  seasonal run: {int(snow_free.sum())} snow-free days of {dat.sizes['day']}")
+        for m, (moss_type, _) in enumerate(_MOSS_TYPES):
+            gpp = dat.daily_gpp.isel(moss_type=m).values
+            anet = dat.daily_anet.isel(moss_type=m).values
+            n_loss = int(((anet < 0) & snow_free).sum())
+            print(f"  [{moss_type}] annual GPP = {gpp.sum():.1f} gC/m2 leaf, annual net "
+                  f"assimilation = {anet.sum():.1f} gC/m2 leaf; snow-free days with net "
+                  f"uptake < 0: {n_loss}")
 
     def plot_fwet_response(self, dat: xr.Dataset, save_figs: bool, plot_dir: str):
         """Agross, lmr and Anet vs fwet, with and without respiration scaling"""
@@ -187,3 +201,22 @@ class MossPhotosynthesisTest(FunctionalTest):
         ax1.set_title("Light response")
         ax2.set_title("Temperature response")
         _save(fig, save_figs, plot_dir, "moss_vs_grass_responses")
+
+    def plot_seasonal(self, dat: xr.Dataset, save_figs: bool, plot_dir: str):
+        """Daily moss wetness proxy and GPP through the BONA year"""
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(8, 6), sharex=True)
+        day = np.arange(1, dat.sizes["day"] + 1)
+
+        for m, (moss_type, color) in enumerate(_MOSS_TYPES):
+            ax1.plot(day, dat.fwet_tot.isel(moss_type=m), color=color, lw=1.5, label=moss_type)
+            ax2.plot(day, dat.daily_gpp.isel(moss_type=m), color=color, lw=1.5)
+        ax1.set_ylim(0, 1.05)
+        ax1.set_ylabel("Moss wetness, fwet")
+        ax1.legend(frameon=False)
+        ax2.set_ylabel("GPP (gC m$^{-2}$ leaf d$^{-1}$)")
+        ax2.set_xlabel("Day")
+
+        for axis in (ax1, ax2):
+            _style(axis)
+            axis.set_xlim(day[0], day[-1])
+        _save(fig, save_figs, plot_dir, "moss_seasonal_gpp")
