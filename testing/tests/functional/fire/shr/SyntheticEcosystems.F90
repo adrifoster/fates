@@ -12,6 +12,9 @@ module SyntheticEcosystems
   !   Moss is not part of Scott & Burgan fuel models, so it is set per ecosystem and
   !   added to the moss fuel class.
   !
+  !   Canopy fuel properties (used for crown fire) are set directly per ecosystem rather
+  !   than derived from cohorts, and are held constant in time.
+  !
 
   use FatesConstantsMod,   only : r8 => fates_r8
   use FatesFuelMod,        only : fuel_type
@@ -37,6 +40,12 @@ module SyntheticEcosystems
     real(r8)                          :: grass_fraction   ! grass fraction (wind attenuation)
     real(r8)                          :: bare_fraction    ! bare ground fraction (wind attenuation)
 
+    ! canopy fuel (crown fire)
+    real(r8)                          :: canopy_base_height   ! canopy base height [m]
+    real(r8)                          :: canopy_bulk_density  ! canopy fuel bulk density [kg biomass/m3]
+    real(r8)                          :: canopy_fuel_load     ! canopy fuel load per unit ground area [kg biomass/m2]
+    real(r8)                          :: canopy_water_content ! canopy water content [%]
+
     contains
 
       procedure :: SetFuelLoading
@@ -50,7 +59,8 @@ module SyntheticEcosystems
   !---------------------------------------------------------------------------------------
 
   subroutine InitEcosystem(eco, name, fuel_model_index, moss, moss_moisture_scaler,     &
-      moss_moisture_min, tree_fraction, grass_fraction, bare_fraction)
+      moss_moisture_min, tree_fraction, grass_fraction, bare_fraction,                   &
+      canopy_base_height, canopy_bulk_density, canopy_fuel_load, canopy_water_content)
     !
     ! DESCRIPTION:
     ! Initializes a synthetic ecosystem
@@ -66,6 +76,10 @@ module SyntheticEcosystems
     real(r8),                  intent(in)  :: tree_fraction    ! [0-1]
     real(r8),                  intent(in)  :: grass_fraction   ! [0-1]
     real(r8),                  intent(in)  :: bare_fraction    ! [0-1]
+    real(r8),                  intent(in)  :: canopy_base_height   ! [m]
+    real(r8),                  intent(in)  :: canopy_bulk_density  ! [kg biomass/m3]
+    real(r8),                  intent(in)  :: canopy_fuel_load     ! [kg biomass/m2]
+    real(r8),                  intent(in)  :: canopy_water_content ! [%]
 
     eco%name = name
     eco%fuel_model_index = fuel_model_index
@@ -75,6 +89,10 @@ module SyntheticEcosystems
     eco%tree_fraction = tree_fraction
     eco%grass_fraction = grass_fraction
     eco%bare_fraction = bare_fraction
+    eco%canopy_base_height = canopy_base_height
+    eco%canopy_bulk_density = canopy_bulk_density
+    eco%canopy_fuel_load = canopy_fuel_load
+    eco%canopy_water_content = canopy_water_content
 
   end subroutine InitEcosystem
 
@@ -83,7 +101,8 @@ module SyntheticEcosystems
   subroutine SetFuelLoading(this, fuel, fuel_models)
     !
     ! DESCRIPTION:
-    ! Sets fuel loading of a fuel object from this ecosystem's fuel model
+    ! Sets fuel loading of a fuel object from this ecosystem's fuel model, and its
+    ! canopy fuel properties from this ecosystem
     !
 
     ! ARGUMENTS:
@@ -98,6 +117,11 @@ module SyntheticEcosystems
     call SetUpFuel(fuel, fuel_models, this%fuel_model_index, fuel_name, fuel_carrier,  &
       moss_litter=this%moss)
 
+    fuel%canopy_base_height = this%canopy_base_height
+    fuel%canopy_bulk_density = this%canopy_bulk_density
+    fuel%canopy_fuel_load = this%canopy_fuel_load
+    fuel%canopy_water_content = this%canopy_water_content
+
   end subroutine SetFuelLoading
 
   !---------------------------------------------------------------------------------------
@@ -107,7 +131,7 @@ module SyntheticEcosystems
     ! DESCRIPTION:
     ! Returns the set of synthetic ecosystems to compare
     !
-    ! PLACEHOLDER VALUES: moss and vegetation fractions below are illustrative only and
+    ! PLACEHOLDER VALUES: moss, vegetation fractions, and canopy fuel below are illustrative only and
     ! are NOT derived from data. Fuel loadings are set in the fuel models
     ! (SyntheticFuelModels%GetFuelModels).
     !
@@ -128,12 +152,16 @@ module SyntheticEcosystems
     ! upland (e.g. black spruce / feathermoss) - drier
     call InitEcosystem(ecosystems(1), name='upland', fuel_model_index=upland_fuel_model, &
       moss=1.00_r8, moss_moisture_scaler=0.75_r8, moss_moisture_min=0.0_r8,               &
-      tree_fraction=0.60_r8, grass_fraction=0.00_r8, bare_fraction=0.4_r8)
+      tree_fraction=0.60_r8, grass_fraction=0.00_r8, bare_fraction=0.4_r8,                &
+      canopy_base_height=2.0_r8, canopy_bulk_density=0.15_r8, canopy_fuel_load=1.0_r8,    &
+      canopy_water_content=100.0_r8)
 
     ! lowland (e.g. black spruce / sphagnum, sedges) - wetter
     call InitEcosystem(ecosystems(2), name='lowland', fuel_model_index=lowland_fuel_model, &
       moss=1.00_r8, moss_moisture_scaler=1.00_r8, moss_moisture_min=0.13_r8,             &
-      tree_fraction=0.60_r8, grass_fraction=0.00_r8, bare_fraction=0.4_r8)
+      tree_fraction=0.60_r8, grass_fraction=0.00_r8, bare_fraction=0.4_r8,                &
+      canopy_base_height=2.0_r8, canopy_bulk_density=0.15_r8, canopy_fuel_load=1.0_r8,    &
+      canopy_water_content=100.0_r8)
 
   end subroutine GetSyntheticEcosystems
 

@@ -48,7 +48,10 @@ class FireRegimeTest(FunctionalTest):
             plot_dir (str): plot directory
         """
 
-        data = xr.open_dataset(os.path.join(run_dir, self.out_file))
+        # time has units of "days", which xarray would otherwise decode as a timedelta
+        data = xr.open_dataset(
+            os.path.join(run_dir, self.out_file), decode_timedelta=False
+        )
         names = ecosystem_names(data)
 
         summary = self.regime_summary(data, names)
@@ -88,6 +91,8 @@ class FireRegimeTest(FunctionalTest):
                 "mean_TFC_fire_days": float(eco.TFC_ROS.values[fire_days].mean())
                 if days.size
                 else 0.0,
+                "passive_crown_fire_days": int(eco.passive_crown_fire.sum()),
+                "active_crown_fire_days": int(eco.active_crown_fire.sum()),
             }
         return pd.DataFrame.from_dict(rows, orient="index")
 
@@ -108,10 +113,11 @@ class FireRegimeTest(FunctionalTest):
             ("moss_rel_moisture", "Moss moisture / extinction"),
             ("ROS_front", "Forward ROS (m min$^{-1}$)"),
             ("FI", "Potential fire intensity (kW m$^{-1}$)"),
+            ("crown_frac_burnt", "Crown fraction burnt"),
             ("frac_burnt", "Fraction burnt (day$^{-1}$)"),
         ]
 
-        fig, axes = plt.subplots(len(panels), 1, figsize=(8, 12), sharex=True)
+        fig, axes = plt.subplots(len(panels), 1, figsize=(8, 14), sharex=True)
         for ax, (var, label) in zip(axes, panels):
             for i, name in enumerate(names):
                 ax.plot(
@@ -138,6 +144,35 @@ class FireRegimeTest(FunctionalTest):
 
         # moss cannot burn when its moisture exceeds its moisture of extinction
         axes[1].axhline(1.0, color="grey", lw=1, ls="--")
+
+        # surface fire before any crown fire update, and the surface intensity needed
+        # to ignite the crown
+        ros_ax = axes[[var for var, _ in panels].index("ROS_front")]
+        fi_ax = axes[[var for var, _ in panels].index("FI")]
+        for i, _ in enumerate(names):
+            color = COLORS[i % len(COLORS)]
+            ros_ax.plot(
+                data.time,
+                data.ROS_front_surface.isel(ecosystem=i),
+                color=color,
+                lw=1,
+                ls=":",
+            )
+            fi_ax.plot(
+                data.time,
+                data.FI_surface.isel(ecosystem=i),
+                color=color,
+                lw=1,
+                ls=":",
+            )
+            fi_ax.axhline(
+                float(data.FI_crown_init.isel(ecosystem=i)), color=color, lw=1, ls="--"
+            )
+        ros_ax.plot([], [], color="grey", lw=1, ls=":", label="surface fire")
+        ros_ax.legend(frameon=False)
+        fi_ax.plot([], [], color="grey", lw=1, ls=":", label="surface fire")
+        fi_ax.plot([], [], color="grey", lw=1, ls="--", label="crown ignition threshold")
+        fi_ax.legend(frameon=False)
         axes[-1].set_xlabel("Day of year", fontsize=11)
         fig.tight_layout()
 

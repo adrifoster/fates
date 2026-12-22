@@ -205,7 +205,7 @@ module CrownFireEquationsMod
     use SFEquationsMod,      only : HeatofPreignition, EffectiveHeatingNumber
     use SFEquationsMod,      only : WindFactor, PropagatingFlux
     use SFEquationsMod,      only : ForwardRateOfSpread
-    use FatesFuelMod,        only : fuel_type
+    use FatesFuelMod,        only : fuel_type, MoistureOfExtinction
     use SFFireWeatherMod,    only : fire_weather
     use FatesFuelClassesMod, only : num_fuel_classes, fuel_classes
     use SFParamsMod,         only : SF_val_part_dens, SF_val_miner_total
@@ -231,6 +231,9 @@ module CrownFireEquationsMod
     real(r8)              :: fuel_sav100h      ! SAV for 100 hour fuel for FM 10 [/cm]
     real(r8)              :: fuel_savlive      ! SAV for live fuel for FM 10 [/cm]
     real(r8)              :: fuel_sav(num_fuel_classes) ! fuel surface area to volume ratio by fuel size [/cm]
+    real(r8)              :: fuel_moisture(num_fuel_classes) ! fuel moisture by fuel size [m3/m3]
+    real(r8)              :: area_weight(num_fuel_classes)   ! fraction of fuel bed surface area by fuel size, no trunks [0-1]
+    integer               :: i                 ! looping index
     real(r8)              :: midflame_wind     ! 40% of open wind speed 
     real(r8)              :: beta_fm10         ! packing ratio derived for fuel model 10 [unitless]
     real(r8)              :: beta_op_fm10      ! optimum packing ratio for FM 10 [unitless]
@@ -280,15 +283,38 @@ module CrownFireEquationsMod
 
     ! since live fuel moisture is calculated using SA:V of twig, we assign fuel_savlive to twig too
     ! SA:V cannot be zero when used for calculation of moisture, so we set trunk SA:V to a small value
-    fuel_sav = (/fuel_savlive, fuel_sav10h, fuel_sav100h, 0.002_r8, fuel_sav1h, fuel_savlive/)
+    ! FM 10 has no moss; moss gets zero loading, so its (nonzero) SA:V has no effect
+    fuel_sav = (/fuel_savlive, fuel_sav10h, fuel_sav100h, 0.002_r8, fuel_sav1h, fuel_savlive, fuel_sav1h/)
 
     ! update fuel chracteristics
     call fuel_fm10%Init()
-    call fuel_fm10%UpdateLoading(fuel_1h, 0.0_r8, fuel_10h, fuel_100h, 0.0_r8, fuel_live)
+    call fuel_fm10%UpdateLoading(fuel_1h, 0.0_r8, fuel_10h, fuel_100h, 0.0_r8, fuel_live, 0.0_r8)
     call fuel_fm10%SumLoading()
     call fuel_fm10%CalculateFractionalLoading()
-    call fuel_fm10%UpdateFuelMoisture(fuel_sav, drying_ratio, fireWeatherClass)
-    call fuel_fm10%AverageSAV_NoTrunks(fuel_sav)
+    call fuel_fm10%UpdateFuelMoisture(fuel_sav, drying_ratio, fireWeatherClass,           &
+      class_moisture=fuel_moisture)
+
+    ! Average fuel moisture, moisture of extinction, and SAV across fuel sizes weighted by
+    ! surface area (loading * SAV), as in Rothermel (1972), rather than by loading as for
+    ! FATES surface fuels. Fine fuels dominate the surface area of FM 10, while the
+    ! slow-drying 10-h and 100-h fuels hold most of its loading; weighting by loading
+    ! would keep FM 10 above its moisture of extinction under most fire weather.
+    ! Live and dead fuels are treated as a single category.
+    area_weight(:) = 0.0_r8
+    do i = 1, num_fuel_classes
+      if (i /= fuel_classes%trunks()) then
+        area_weight(i) = fuel_fm10%loading(i)*fuel_sav(i)
+      end if
+    end do
+    area_weight(:) = area_weight(:)/sum(area_weight(:))
+
+    fuel_fm10%average_moisture_notrunks = sum(area_weight(:)*fuel_moisture(:))
+    fuel_fm10%MEF_notrunks = 0.0_r8
+    do i = 1, num_fuel_classes
+      fuel_fm10%MEF_notrunks = fuel_fm10%MEF_notrunks +                                  &
+        area_weight(i)*MoistureOfExtinction(fuel_sav(i))
+    end do
+    fuel_fm10%SAV_notrunks = sum(area_weight(:)*fuel_sav(:))
 
     ! use total fuel and fuel bed depth to calculate fuel bulk density
     fuel_depth       = fuel_depth_ft * ft_to_meter            !convert to meters

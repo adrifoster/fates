@@ -14,6 +14,7 @@ module FatesFuelMod
   private
 
   public :: CalculateFuelMoistureNesterov
+  public :: MoistureOfExtinction
 
   type, public :: fuel_type
     
@@ -212,7 +213,7 @@ module FatesFuelMod
     !-------------------------------------------------------------------------------------
     
     subroutine UpdateFuelMoisture(this, sav_fuel, drying_ratio, fireWeatherClass,     &
-        moss_moisture)
+        moss_moisture, class_moisture)
       ! DESCRIPTION:
       !   Updates fuel moisture depending on what fire weather class is in use
       !
@@ -226,6 +227,7 @@ module FatesFuelMod
       real(r8),            intent(in)    :: drying_ratio               ! drying ratio
       class(fire_weather), intent(in)    :: fireWeatherClass           ! fireWeatherClass
       real(r8), optional,  intent(in)    :: moss_moisture              ! moss moisture, overrides fire-weather value [m3/m3]
+      real(r8), optional,  intent(out)   :: class_moisture(num_fuel_classes) ! fuel moisture of each fuel class [m3/m3]
       
       real(r8) :: moisture(num_fuel_classes)               ! fuel moisture [m3/m3]
       real(r8) :: moisture_of_extinction(num_fuel_classes) ! fuel moisture of extinction [m3/m3]
@@ -267,7 +269,10 @@ module FatesFuelMod
         this%effective_moisture(1:num_fuel_classes) = 0.0_r8
         this%average_moisture_notrunks = 0.0_r8
         this%MEF_notrunks = 0.0_r8
+        moisture(1:num_fuel_classes) = 0.0_r8
       end if
+
+      if (present(class_moisture)) class_moisture(:) = moisture(:)
       
     end subroutine UpdateFuelMoisture
     

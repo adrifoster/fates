@@ -3,8 +3,8 @@ program FatesTestFireRegime
   ! DESCRIPTION:
   !   Compares fire regimes of synthetic ecosystems (e.g. upland vs. lowland) driven by
   !   the same daily weather. Runs the SPITFIRE daily chain (fuel properties -> rate of
-  !   spread -> fuel consumed / intensity -> fire occurrence -> area burnt) on a single
-  !   fuel object per ecosystem, using the same per-fuel routines as SFMainMod.
+  !   spread -> fuel consumed / intensity -> fire occurrence -> crown fire -> area burnt)
+  !   on a single fuel object per ecosystem, using the same per-fuel routines as SFMainMod.
   !
   !   Simplifications relative to a full FATES run:
   !     - fuel loading is static (no litter dynamics, no fuel removal by fire)
@@ -13,9 +13,13 @@ program FatesTestFireRegime
   !     - prescribed fire is off
   !     - fire intensity is computed every day as a potential intensity, whether or not
   !       a fire occurs
+  !     - canopy fuel properties are static, set per ecosystem rather than from cohorts
+  !     - crown fire is always on (hlm_use_crown_fire is not consulted) and is checked
+  !       on days with a wildfire
   !
-  !   NOTE: fuel moisture currently depends only on the (shared) Nesterov index, so
-  !   ecosystems differ only through fuel loading and vegetation structure.
+  !   NOTE: fuel moisture depends on the (shared) Nesterov index, except for moss
+  !   moisture, which is set per ecosystem (see SyntheticEcosystems). Ecosystems
+  !   otherwise differ only through fuel loading, vegetation structure, and canopy fuel.
   !
 
   use FatesConstantsMod,           only : r8 => fates_r8
@@ -32,7 +36,8 @@ program FatesTestFireRegime
   use FatesFuelClassesMod,         only : num_fuel_classes, fuel_classes
   use SFMainMod,                   only : UpdateFuelProperties, CalculateFuelRateOfSpread
   use SFMainMod,                   only : CalculateFuelConsumed, DetermineFireType
-  use SFMainMod,                   only : CalculateNonRxFracBurnt
+  use SFMainMod,                   only : CalculateNonRxFracBurnt, CalculateCrownFire
+  use CrownFireEquationsMod,       only : PassiveCrownFireIntensity
   use SFEquationsMod,              only : FireDangerIndex, FireIntensity
   use SFParamsMod,                 only : SF_val_fdi_alpha, SF_val_SAV, SF_val_drying_ratio
   use EDParamsMod,                 only : ED_val_nignitions, cg_strikes
@@ -66,7 +71,12 @@ program FatesTestFireRegime
   real(r8), allocatable :: ROS_back(:,:)            ! backward rate of spread [m/min]
   real(r8), allocatable :: TFC_ROS(:,:)             ! fuel consumed by spreading fire [kgC/m2]
   real(r8), allocatable :: tau_l(:,:)               ! residence time [min]
-  real(r8), allocatable :: FI(:,:)                  ! potential fire intensity [kW/m]
+  real(r8), allocatable :: FI(:,:)                  ! potential fire intensity, including crown fire [kW/m]
+  real(r8), allocatable :: ROS_front_surface(:,:)   ! forward rate of spread of the surface fire [m/min]
+  real(r8), allocatable :: FI_surface(:,:)          ! potential surface fire intensity [kW/m]
+  integer,  allocatable :: active_crown_fire(:,:)   ! is there an active crown fire? [0/1]
+  integer,  allocatable :: passive_crown_fire(:,:)  ! is there a passive crown fire? [0/1]
+  real(r8), allocatable :: crown_frac_burnt(:,:)    ! crown fraction burnt [0-1]
   integer,  allocatable :: fire(:,:)                ! does a wildfire occur? [0/1]
   real(r8), allocatable :: FD(:,:)                  ! fire duration [min]
   real(r8), allocatable :: frac_burnt(:,:)          ! fraction burnt [0-1/day]
@@ -77,6 +87,7 @@ program FatesTestFireRegime
   real(r8), allocatable :: non_trunk_loading(:)   ! non-trunk fuel loading [kgC/m2]
   real(r8), allocatable :: bulk_density(:)        ! fuel bulk density, no trunks [kg/m3]
   real(r8), allocatable :: SAV(:)                 ! fuel SAV, no trunks [/cm]
+  real(r8), allocatable :: FI_crown_init(:)       ! surface fire intensity needed to ignite the crown [kW/m]
 
   real(r8) :: NF              ! ignitions [count/km2/day]
   integer  :: rx_fire         ! prescribed fire? (unused - rx fire off)
@@ -111,8 +122,12 @@ program FatesTestFireRegime
   allocate(ROS_front(n_days, n_eco), ROS_back(n_days, n_eco))
   allocate(TFC_ROS(n_days, n_eco), tau_l(n_days, n_eco), FI(n_days, n_eco))
   allocate(fire(n_days, n_eco), FD(n_days, n_eco), frac_burnt(n_days, n_eco))
+  allocate(ROS_front_surface(n_days, n_eco), FI_surface(n_days, n_eco))
+  allocate(active_crown_fire(n_days, n_eco), passive_crown_fire(n_days, n_eco))
+  allocate(crown_frac_burnt(n_days, n_eco))
   allocate(fuel_loading(num_fuel_classes, n_eco), frac_loading(num_fuel_classes, n_eco))
   allocate(non_trunk_loading(n_eco), bulk_density(n_eco), SAV(n_eco))
+  allocate(FI_crown_init(n_eco))
 
   ! ignitions - scalar lightning [count/km2/day]
   NF = ED_val_nignitions*years_per_day*cg_strikes
@@ -157,6 +172,8 @@ program FatesTestFireRegime
         non_trunk_loading(e) = fuel(e)%non_trunk_loading
         bulk_density(e) = fuel(e)%bulk_density_notrunks
         SAV(e) = fuel(e)%SAV_notrunks
+        FI_crown_init(e) = PassiveCrownFireIntensity(fuel(e)%canopy_base_height,         &
+          fuel(e)%canopy_water_content)
       end if
 
       ! rate of spread [m/min]
@@ -178,6 +195,20 @@ program FatesTestFireRegime
       ! fire occurrence (wildfire only)
       call DetermineFireType(FI(i,e), fuel(e)%non_trunk_loading, NF, ifalse,             &
         fire(i,e), rx_fire, rxfire_eligible)
+
+      ! crown fire: updates ROS_front and FI when the crown burns
+      ! (canopy fuel load is per m2, so pass an area of 1 m2)
+      ROS_front_surface(i,e) = ROS_front(i,e)
+      FI_surface(i,e) = FI(i,e)
+      active_crown_fire(i,e) = 0
+      passive_crown_fire(i,e) = 0
+      crown_frac_burnt(i,e) = 0.0_r8
+      if (fire(i,e) == itrue) then
+        call CalculateCrownFire(fuel(e), fireWeather(e), wind(i)*sec_per_min,             &
+          ecosystems(e)%tree_fraction, ecosystems(e)%grass_fraction,                      &
+          ecosystems(e)%bare_fraction, 1.0_r8, TFC_ROS(i,e), ROS_front(i,e), FI(i,e),      &
+          active_crown_fire(i,e), passive_crown_fire(i,e), crown_frac_burnt(i,e))
+      end if
 
       ! area burnt
       FD(i,e) = 0.0_r8
@@ -220,6 +251,8 @@ program FatesTestFireRegime
     integer                                :: idLoad, idFrac, idNTL, idBD, idSAV
     integer                                :: idTree, idMoss, idFM
     integer                                :: idMossM, idMossRM, idMossS, idMossMin
+    integer                                :: idROSs, idFIs, idAct, idPas, idCFB
+    integer                                :: idCBH, idCBD, idCFL, idCWC, idFIinit
 
     allocate(time_index(n_days), eco_index(n_eco), class_index(num_fuel_classes))
     time_index = [(j, j = 1, n_days)]
@@ -269,7 +302,19 @@ program FatesTestFireRegime
     call RegDouble('TFC_ROS', dimIDs(1:2), 'kgC m-2',                                    &
       'fuel consumed by spreading fire', idTFC)
     call RegDouble('tau_l', dimIDs(1:2), 'min', 'fire residence time', idTau)
-    call RegDouble('FI', dimIDs(1:2), 'kW m-1', 'potential fire intensity', idFI)
+    call RegDouble('FI', dimIDs(1:2), 'kW m-1',                                          &
+      'potential fire intensity, including crown fire', idFI)
+    call RegDouble('ROS_front_surface', dimIDs(1:2), 'm min-1',                          &
+      'forward rate of spread of the surface fire', idROSs)
+    call RegDouble('FI_surface', dimIDs(1:2), 'kW m-1',                                  &
+      'potential surface fire intensity', idFIs)
+    call RegisterVar(ncid, 'active_crown_fire', dimIDs(1:2), type_int,                   &
+      [character(len=20) :: 'units', 'long_name'],                                       &
+      [character(len=150) :: '', 'active crown fire occurrence (0/1)'], 2, idAct)
+    call RegisterVar(ncid, 'passive_crown_fire', dimIDs(1:2), type_int,                  &
+      [character(len=20) :: 'units', 'long_name'],                                       &
+      [character(len=150) :: '', 'passive crown fire occurrence (0/1)'], 2, idPas)
+    call RegDouble('crown_frac_burnt', dimIDs(1:2), '', 'crown fraction burnt', idCFB)
     call RegisterVar(ncid, 'fire', dimIDs(1:2), type_int,                                &
       [character(len=20) :: 'units', 'long_name'],                                       &
       [character(len=150) :: '', 'wildfire occurrence (0/1)'], 2, idFire)
@@ -286,6 +331,13 @@ program FatesTestFireRegime
     call RegDouble('bulk_density', dimIDs(2:2), 'kg m-3', 'fuel bulk density', idBD)
     call RegDouble('SAV', dimIDs(2:2), 'cm-1', 'fuel surface area to volume ratio', idSAV)
     call RegDouble('tree_fraction', dimIDs(2:2), '', 'tree fraction', idTree)
+    call RegDouble('canopy_base_height', dimIDs(2:2), 'm', 'canopy base height', idCBH)
+    call RegDouble('canopy_bulk_density', dimIDs(2:2), 'kg m-3',                         &
+      'canopy fuel bulk density', idCBD)
+    call RegDouble('canopy_fuel_load', dimIDs(2:2), 'kg m-2', 'canopy fuel load', idCFL)
+    call RegDouble('canopy_water_content', dimIDs(2:2), '%', 'canopy water content', idCWC)
+    call RegDouble('FI_crown_init', dimIDs(2:2), 'kW m-1',                               &
+      'surface fire intensity needed to ignite the crown', idFIinit)
     call RegDouble('moss_loading', dimIDs(2:2), 'kgC m-2', 'moss loading', idMoss)
     call RegDouble('moss_moisture_scaler', dimIDs(2:2), '',                              &
       'multiplier on fire-weather moss moisture', idMossS)
@@ -318,6 +370,11 @@ program FatesTestFireRegime
     call WriteVar(ncid, idTFC, TFC_ROS)
     call WriteVar(ncid, idTau, tau_l)
     call WriteVar(ncid, idFI, FI)
+    call WriteVar(ncid, idROSs, ROS_front_surface)
+    call WriteVar(ncid, idFIs, FI_surface)
+    call WriteVar(ncid, idAct, active_crown_fire)
+    call WriteVar(ncid, idPas, passive_crown_fire)
+    call WriteVar(ncid, idCFB, crown_frac_burnt)
     call WriteVar(ncid, idFire, fire)
     call WriteVar(ncid, idFD, FD)
     call WriteVar(ncid, idFB, frac_burnt)
@@ -327,6 +384,11 @@ program FatesTestFireRegime
     call WriteVar(ncid, idBD, bulk_density)
     call WriteVar(ncid, idSAV, SAV)
     call WriteVar(ncid, idTree, ecosystems(:)%tree_fraction)
+    call WriteVar(ncid, idCBH, ecosystems(:)%canopy_base_height)
+    call WriteVar(ncid, idCBD, ecosystems(:)%canopy_bulk_density)
+    call WriteVar(ncid, idCFL, ecosystems(:)%canopy_fuel_load)
+    call WriteVar(ncid, idCWC, ecosystems(:)%canopy_water_content)
+    call WriteVar(ncid, idFIinit, FI_crown_init)
     call WriteVar(ncid, idMoss, ecosystems(:)%moss)
     call WriteVar(ncid, idMossS, ecosystems(:)%moss_moisture_scaler)
     call WriteVar(ncid, idMossMin, ecosystems(:)%moss_moisture_min)

@@ -8,7 +8,7 @@ list(APPEND fates_sources
   SFEquationsMod.F90
   CrownFireEquationsMod.F90
   FatesRxFireMod.F90
-  SFMainMod.F90∂
+  SFMainMod.F90
   )
 
 sourcelist_to_parent(fates_sources)

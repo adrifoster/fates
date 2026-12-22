@@ -51,6 +51,7 @@ module SFMainMod
   public :: CalculateFuelConsumed
   public :: DetermineFireType
   public :: CalculateNonRxFracBurnt
+  public :: CalculateCrownFire
 
   ! ======================================================================================
 
@@ -162,8 +163,6 @@ contains
     !  DESCRIPTION:
     !  Updates fuel characteristics on each patch of the site
     !
-
-    use SFParamsMod,     only : SF_val_drying_ratio, SF_val_SAV, SF_val_FBD
 
     ! ARGUMENTS:
     type(ed_site_type), intent(in), target :: currentSite  ! site object
@@ -743,6 +742,67 @@ contains
   subroutine PassiveActiveCrownFireCheck(currentSite)
     !
     ! DESCRIPTION:
+    ! Determines whether there is a passive or active crown fire on each patch with a
+    ! wildfire and, if so, updates the patch rate of spread and fire intensity
+    ! (see CalculateCrownFire)
+    !
+    ! Only wildfires are checked: prescribed fires are restricted to a low intensity
+    ! window (see DetermineFireType), their area burnt does not depend on rate of
+    ! spread, and rx_fire is not final until CalculateRxFireAreaBurnt.
+    !
+    use EDTypesMod,             only : CalculateTreeGrassAreaSite
+    use FatesInterfaceTypesMod, only : hlm_use_crown_fire
+
+    ! ARGUMENTS:
+    type(ed_site_type), intent(inout), target :: currentSite
+
+    ! LOCALS:
+    type(fates_patch_type), pointer :: currentPatch      ! patch object
+    real(r8)                        :: crown_frac_burnt  ! crown fraction burnt [0-1]
+    real(r8)                        :: tree_fraction     ! site-level tree fraction [0-1]
+    real(r8)                        :: grass_fraction    ! site-level grass fraction [0-1]
+    real(r8)                        :: bare_fraction     ! site-level bare ground fraction [0-1]
+
+    currentPatch => currentSite%oldest_patch
+    do while(associated(currentPatch))
+      ! initialize patch level variables
+      currentPatch%passive_crown_fire = 0
+      currentPatch%active_crown_fire = 0
+
+      if (currentPatch%nocomp_pft_label /= nocomp_bareground .and.         &
+      currentPatch%nonrx_fire == itrue .and. (hlm_use_crown_fire == itrue) ) then
+
+        call CalculateTreeGrassAreaSite(currentSite,tree_fraction, grass_fraction, bare_fraction)
+
+        call CalculateCrownFire(currentPatch%fuel, currentSite%fireWeather,              &
+          currentSite%wind, tree_fraction, grass_fraction, bare_fraction,                &
+          currentPatch%area, currentPatch%TFC_ROS, currentPatch%ROS_front,               &
+          currentPatch%FI,                                                               &
+          currentPatch%active_crown_fire, currentPatch%passive_crown_fire,               &
+          crown_frac_burnt)
+
+        ! keep wildfire intensity consistent with any crown fire update to FI
+        currentPatch%nonrx_FI = currentPatch%FI
+
+      end if ! if there is a fire 
+
+      currentPatch => currentPatch%younger 
+    end do ! end patch loop
+
+  end subroutine PassiveActiveCrownFireCheck
+
+  !---------------------------------------------------------------------------------------
+
+  subroutine CalculateCrownFire(fuel, fireWeather, wind, tree_fraction, grass_fraction,   &
+      bare_fraction, patch_area, TFC_ROS, ROS_front, FI, active_crownfire,                 &
+      passive_crownfire, crown_frac_burnt)
+    !
+    ! DESCRIPTION:
+    ! Determines whether a surface fire on a single fuel object becomes a passive or
+    ! active crown fire and, if so, updates its rate of spread and fire intensity.
+    ! Operates on a single fuel object so it can be called outside of a site/patch
+    ! structure (e.g. functional tests).
+    !
     ! 1) Calculate theoretical active crown fire ROS (R_active) using fuel model 10 and Rothermel's ROS model
     ! XLG: the calculation of R_active can also incluede canopy bulk density (CBD) and canopy water content (see EQ. 10),
     ! but those are currently ignored in Scott & Reinhardt 2001 due to contrasting effects of CBD on R_active in lit.,
@@ -761,35 +821,38 @@ contains
     ! Active: ROS_front > R'_initiation and R_active > R'_active. Note: FI > FI_init is equivalent to ROS_front > R'_initiation
     ! 6) Calculate new ROS and FI and update ROS_front and FI   
     !
-    use SFParamsMod,    only : SF_val_miner_total, SF_val_part_dens, SF_val_drying_ratio
-    use EDTypesMod,     only : CalculateTreeGrassAreaSite
+    use SFParamsMod,    only : SF_val_part_dens, SF_val_drying_ratio, SF_val_fuel_energy
     use SFEquationsMod, only : OptimumPackingRatio, ReactionIntensity
     use SFEquationsMod, only : HeatofPreignition, EffectiveHeatingNumber
     use SFEquationsMod, only : WindFactor, PropagatingFlux
     use SFEquationsMod, only : ForwardRateOfSpread
     use CrownFireEquationsMod, only : CrownFireBehaveFM10, CrownFireCFB
-    use CrownFireEquationsMod, only : PassiveCrownFireIntensity, HeatReleasePerArea
-    use CrownFireEquationsMod, only : CrowningIndex, CrownFireIntensity
-    use FatesInterfaceTypesMod, only : hlm_use_crown_fire
+    use CrownFireEquationsMod, only : PassiveCrownFireIntensity
+    use CrownFireEquationsMod, only : CrownFireIntensity
 
     ! ARGUMENTS:
-    type(ed_site_type), intent(inout), target :: currentSite
+    type(fuel_type),     intent(in)    :: fuel              ! fuel object
+    class(fire_weather), intent(in)    :: fireWeather       ! fire weather object
+    real(r8),            intent(in)    :: wind              ! open wind speed [m/min]
+    real(r8),            intent(in)    :: tree_fraction     ! tree fraction [0-1]
+    real(r8),            intent(in)    :: grass_fraction    ! grass fraction [0-1]
+    real(r8),            intent(in)    :: bare_fraction     ! bare ground fraction [0-1]
+    real(r8),            intent(in)    :: patch_area        ! area that fuel%canopy_fuel_load is spread over [m2]
+    real(r8),            intent(in)    :: TFC_ROS           ! fuel consumed by the spreading surface fire [kgC/m2]
+    real(r8),            intent(inout) :: ROS_front         ! forward rate of spread; surface in, final out [m/min]
+    real(r8),            intent(inout) :: FI                ! fire intensity; surface in, final out [kW/m]
+    integer,             intent(out)   :: active_crownfire  ! 1 = active crown fire
+    integer,             intent(out)   :: passive_crownfire ! 1 = passive crown fire
+    real(r8),            intent(out)   :: crown_frac_burnt  ! crown fraction burnt [0-1]
 
     ! LOCALS:
-    type(fates_patch_type), pointer :: currentPatch                    ! patch object
-
-
     real(r8)                        :: FI_init           ! critical surface fire intensity for initiating a crown fire [kW/m or kJ/m/s]
-    real(r8)                        :: HPA               ! heat release per unit area [kW/m2]
+    real(r8)                        :: HPA               ! heat release per unit area of the surface fire [kJ/m2]
     real(r8)                        :: ROS_init          ! critical surface ROS for initiating a crown fire [m/min]
     real(r8)                        :: ROS_active_min    ! critical ROS for sustaining a fully active crown fire [m/min]
     real(r8)                        :: ROS_active        ! theoretical crown fire rate of spread using FM 10 fuels [m/min]
     real(r8)                        :: ROS_final         ! final ROS when a crown fire happens [m/min]
     real(r8)                        :: FI_final          ! final fireline intensity with crown consumption [kW/m or kJ/m/s]
-    real(r8)                        :: crown_frac_burnt  ! patch level crown fraction burnt to calculate final crown fire intensty [fraction]
-    integer                         :: active_crownfire  ! 1 = active crown fire
-    integer                         :: passive_crownfire ! 1 = passive crown fire
-
 
     ! local variables for calculating ROS_SA based on current patch fuel condition
     real(r8)                        :: ROS_SA            ! surface ROS calculated at open wind speed of CI [m/min]
@@ -799,9 +862,6 @@ contains
     real(r8)                        :: i_r          ! reaction intensity of current patch [kJ/m2/min]
     real(r8)                        :: xi           ! propagating flux ratio of current patch [unitless]
     real(r8)                        :: eps          ! effective heating number of current patch [unitless]
-    real(r8)                        :: tree_fraction     ! site-level tree fraction [0-1]
-    real(r8)                        :: grass_fraction    ! site-level grass fraction [0-1]
-    real(r8)                        :: bare_fraction     ! site-level bare ground fraction [0-1]
     real(r8)                        :: CI                ! crowning index: open wind speed to sustain active crown fire [km/hr]
     real(r8)                        :: CI_effective      ! effective wind speed using CI [m/min]
     real(r8)                        :: phi_wind_SA       ! wind factor for calculating ROS_SA [unitless]
@@ -811,98 +871,87 @@ contains
     real(r8), parameter :: wind_atten_tree = 0.4_r8                    ! wind attenuation factor for tree fraction
     real(r8), parameter :: wind_atten_grass = 0.6_r8                   ! wind attenuation factor for grass fraction
 
+    active_crownfire = 0
+    passive_crownfire = 0
+    crown_frac_burnt = 0.0_r8
 
-    currentPatch => currentSite%oldest_patch
-    do while(associated(currentPatch))
-      ! initialize patch level variables
-      currentPatch%passive_crown_fire = 0
-      currentPatch%active_crown_fire = 0
+    ! calculate passive crown fire intensity, the minimum surface FI to initiate a crown fire
+    FI_init = PassiveCrownFireIntensity(fuel%canopy_base_height, &
+                                        fuel%canopy_water_content)
+    
+    ! check if there is a crown fire 
+    if (FI > FI_init ) then
+      ! calculate ROS_active and CI using fuel characteristics from fuel model 10
+      call CrownFireBehaveFM10(fireWeather, SF_val_drying_ratio, &
+        wind, fuel%canopy_bulk_density, ROS_active, CI)
 
-      if (currentPatch%nocomp_pft_label /= nocomp_bareground .and.         &
-      currentPatch%fire == itrue .and. (hlm_use_crown_fire == itrue) ) then
-        ! calculate passive crown fire intensity, the minimum surface FI to initiate a crown fire
-        FI_init = PassiveCrownFireIntensity(currentPatch%fuel%canopy_base_height, &
-                                            currentPatch%fuel%canopy_water_content)
-        
-        ! check if there is a crown fire 
-        if (currentPatch%FI > FI_init ) then
-          ! calculate ROS_active and CI using fuel characteristics from fuel model 10
-          call CrownFireBehaveFM10(currentSite%fireWeather, SF_val_drying_ratio, &
-         currentSite%wind, currentPatch%fuel%canopy_bulk_density, ROS_active, CI)
+      ! Calculate ROS_acitive_min, EQ 14 in Scott & Reinhardt 2001
+      ROS_active_min = 3.0_r8 / fuel%canopy_bulk_density
 
-          ! Calculate ROS_acitive_min, EQ 14 in Scott & Reinhardt 2001
-          ROS_active_min = 3.0_r8 / currentPatch%fuel%canopy_bulk_density
+      ! Calculate ROS_SA using current patch fuel conditions
+      beta = fuel%bulk_density_notrunks/SF_val_part_dens
+      beta_op = OptimumPackingRatio(fuel%SAV_notrunks)
 
-          ! Calculate ROS_SA using current patch fuel conditions
-          beta = currentPatch%fuel%bulk_density_notrunks/SF_val_part_dens
-          beta_op = OptimumPackingRatio(currentPatch%fuel%SAV_notrunks)
+      if (beta_op < nearzero) then 
+        beta_ratio = 0.0_r8
+      else
+        beta_ratio = beta/beta_op 
+      end if
 
-          if (beta_op < nearzero) then 
-            beta_ratio = 0.0_r8
-          else
-            beta_ratio = beta/beta_op 
-          end if
-
-          i_r = ReactionIntensity(currentPatch%fuel%non_trunk_loading/0.45_r8, &
-            currentPatch%fuel%SAV_notrunks, beta_ratio,                        &
-            currentPatch%fuel%average_moisture_notrunks, currentPatch%fuel%MEF_notrunks)
-          q_ig = HeatofPreignition(currentPatch%fuel%average_moisture_notrunks)
-          eps = EffectiveHeatingNumber(currentPatch%fuel%SAV_notrunks)
+      i_r = ReactionIntensity(fuel%non_trunk_loading/0.45_r8, &
+        fuel%SAV_notrunks, beta_ratio,                        &
+        fuel%average_moisture_notrunks, fuel%MEF_notrunks)
+      q_ig = HeatofPreignition(fuel%average_moisture_notrunks)
+      eps = EffectiveHeatingNumber(fuel%SAV_notrunks)
 
 
-          ! calculate effective wind speed at CI
-          ! XLG: this is the disconnection from ROS_active calculation, where they used midflame wind speed 
-          ! as effective wind speed. But it might also make sense as ROS_active is theoretical crown fire
-          ! rate of spread, and ROS_SA is just the surface fire rate of spread at crowning index wind speed,
-          ! so it makes senses to consider wind attenuation for grass cover as it's still surface fire??
+      ! calculate effective wind speed at CI
+      ! XLG: this is the disconnection from ROS_active calculation, where they used midflame wind speed 
+      ! as effective wind speed. But it might also make sense as ROS_active is theoretical crown fire
+      ! rate of spread, and ROS_SA is just the surface fire rate of spread at crowning index wind speed,
+      ! so it makes senses to consider wind attenuation for grass cover as it's still surface fire??
 
-          call CalculateTreeGrassAreaSite(currentSite,tree_fraction, grass_fraction, bare_fraction)
-          CI_effective = CI * (tree_fraction*wind_atten_tree + &
-          (grass_fraction + bare_fraction)*wind_atten_grass)
-          ! phi_wind
-          phi_wind_SA = WindFactor(CI_effective, beta_ratio,   &
-              currentPatch%fuel%SAV_notrunks)
-          xi = PropagatingFlux(beta, currentPatch%fuel%SAV_notrunks)
-          ! calculate surface fire spread rate at CI 
-          ROS_SA = ForwardRateOfSpread(currentPatch%fuel%bulk_density_notrunks, &
-              eps, q_ig, i_r, xi, phi_wind_SA)
-          
-          ! Calculate ROS_init, EQ. 12 in Scott & Reinhardt 2001
-          ! first calculate heat release per unit area [kW/m2]
-          HPA = HeatReleasePerArea(currentPatch%fuel%SAV_notrunks, i_r)
-          ROS_init = (60.0_r8 * FI_init) / HPA 
+      CI_effective = CI * (tree_fraction*wind_atten_tree + &
+      (grass_fraction + bare_fraction)*wind_atten_grass)
+      ! phi_wind
+      phi_wind_SA = WindFactor(CI_effective, beta_ratio,   &
+          fuel%SAV_notrunks)
+      xi = PropagatingFlux(beta, fuel%SAV_notrunks)
+      ! calculate surface fire spread rate at CI 
+      ROS_SA = ForwardRateOfSpread(fuel%bulk_density_notrunks, &
+          eps, q_ig, i_r, xi, phi_wind_SA)
+      
+      ! Calculate ROS_init, EQ. 12 in Scott & Reinhardt 2001
+      ! first calculate heat release per unit area [kJ/m2]. This is the heat per unit
+      ! area implied by the surface fire intensity (FireIntensity: fuel energy * fuel
+      ! consumed), rather than Rothermel's reaction intensity * residence time
+      ! (HeatReleasePerArea), so that FI > FI_init and ROS_front > ROS_init agree
+      HPA = SF_val_fuel_energy*TFC_ROS/0.45_r8
+      ROS_init = (60.0_r8 * FI_init) / HPA 
 
-          ! Now check if there is passive or active crown fire and calculate crown fraction burnt (CFB)
-          ! XLG: there are alternative ways to calculate CFB, see pg 39-41 in Scott & Reinhardt 2001
-          call CrownFireCFB(ROS_active, ROS_active_min, currentPatch%ROS_front, &
-          ROS_init, ROS_SA, active_crownfire, passive_crownfire, crown_frac_burnt)
+      ! Now check if there is passive or active crown fire and calculate crown fraction burnt (CFB)
+      ! XLG: there are alternative ways to calculate CFB, see pg 39-41 in Scott & Reinhardt 2001
+      call CrownFireCFB(ROS_active, ROS_active_min, ROS_front, &
+      ROS_init, ROS_SA, active_crownfire, passive_crownfire, crown_frac_burnt)
 
-          currentPatch%active_crown_fire = active_crownfire
-          currentPatch%passive_crown_fire = passive_crownfire
-          
-          ! calculate ROS_final EQ. 21 in Scott & Reinhardt 2001
-          ROS_final = currentPatch%ROS_front + crown_frac_burnt * &
-                      ( ROS_active - currentPatch%ROS_front)
-          
-          ! calculate final fire intensity by accounting for burned canopy fuels
-          ! EQ. 22 in Scott & Reinhardt 2001
-          FI_final = CrownFireIntensity(HPA, currentPatch%fuel%canopy_fuel_load, &
-          currentPatch%area, crown_frac_burnt, ROS_final)
+      ! calculate ROS_final EQ. 21 in Scott & Reinhardt 2001
+      ROS_final = ROS_front + crown_frac_burnt * &
+                  ( ROS_active - ROS_front)
+      
+      ! calculate final fire intensity by accounting for burned canopy fuels
+      ! EQ. 22 in Scott & Reinhardt 2001
+      FI_final = CrownFireIntensity(HPA, fuel%canopy_fuel_load, &
+      patch_area, crown_frac_burnt, ROS_final)
 
-          ! only update FI and ROS_front when CFB > 0
-          if (crown_frac_burnt > 0.0_r8) then
-            currentPatch%ROS_front = ROS_final
-            currentPatch%FI = FI_final
-          end if
+      ! only update FI and ROS_front when CFB > 0
+      if (crown_frac_burnt > 0.0_r8) then
+        ROS_front = ROS_final
+        FI = FI_final
+      end if
 
-        end if ! end check if there is a crown fire 
-      end if ! if there is a fire 
+    end if ! end check if there is a crown fire 
 
-          
-      currentPatch => currentPatch%younger 
-    end do ! end patch loop
-
-  end subroutine PassiveActiveCrownFireCheck
+  end subroutine CalculateCrownFire
 
   !---------------------------------------------------------------------------------------
   

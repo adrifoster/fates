@@ -14,7 +14,7 @@
     "fates_landuseclass": 5,
     "fates_leafage_class": 1,
     "fates_litterclass": 7,
-    "fates_pft": 14,
+    "fates_pft": 15,
     "fates_plant_organs": 4
   },
   "parameters":{
@@ -81,21 +81,7 @@
       "units": "unitless - string",
       "data": ["leaf", "fine root", "sapwood", "structure"]
     },
-    "fates_landuseclass_name": {
-      "dtype": "string",
-      "dims": ["fates_landuseclass"],
-      "long_name": "Name of the land use classes, for variables associated with dimension fates_landuseclass",
-      "units": "unitless - string",
-      "data": ["primaryland", "secondaryland", "rangeland", "pastureland", "cropland"]
-    },
-    "fates_litterclass_name": {
-      "dtype": "string",
-      "dims": ["fates_litterclass"],
-      "long_name": "Name of the litter classes, for variables associated with dimension fates_litterclass",
-      "units": "unitless - string",
-      "data": ["twig", "small branch", "large branch", "trunk", "dead leaves", "live grass", "moss"]
-    },
-    "fates_alloc_storage_cushion": {
+    "fates_alloc_storage_cushion":{
       "dtype": "float",
       "dims": ["fates_pft"],
       "long_name": "maximum size of storage C pool, relative to maximum size of leaf C pool",
@@ -1724,7 +1710,7 @@
       "dims": ["fates_litterclass"],
       "long_name": "fuel surface area to volume ratio",
       "units": "cm-1",
-      "data": [13.0, 3.58, 0.98, 0.2, 35.0, 35.0]
+      "data": [13.0, 3.58, 0.98, 0.2, 35.0, 35.0, 150.0]
     },
     "fates_fire_low_moisture_Coeff":{
       "dtype": "float",
@@ -1753,7 +1739,6 @@
       "long_name": "spitfire parameter, equation B1 Thonicke et al 2010",
       "units": "NA",
       "data": [0.96, 1.02, 0.98, 0.55, 0.95, 0.98, 0.98]
-    
     },
     "fates_fire_mid_moisture_Slope":{
       "dtype": "float",
@@ -1769,34 +1754,19 @@
       "units": "NA",
       "data": [0.18, 0.12, 0.0, 0.0, 0.24, 0.24, 0.45]
     },
-<<<<<<< HEAD
     "fates_frag_maxdecomp":{
-=======
-    "fates_fire_SAV": {
-      "dtype": "float",
-      "dims": ["fates_litterclass"],
-      "long_name": "fuel surface area to volume ratio",
-      "units": "cm-1",
-      "data": [13.0, 3.58, 0.98, 0.2, 66.0, 66.0, 150.0]
-    },
-    "fates_frag_maxdecomp": {
->>>>>>> adrifoster/moss_fire
       "dtype": "float",
       "dims": ["fates_litterclass"],
       "long_name": "maximum rate of litter and CWD transfer from non-decomposing class into decomposing class",
       "units": "yr-1",
-<<<<<<< HEAD
-      "data": [0.52, 0.383, 0.383, 0.19, 2.0, 999.0]
-=======
-      "data": [0.52, 0.383, 0.383, 0.19, 1.0, 999.0, 1.0]
->>>>>>> adrifoster/moss_fire
+      "data": [0.52, 0.383, 0.383, 0.19, 2.0, 999.0, 1.0]
     },
     "fates_litterclass_name":{
       "dtype": "string",
       "dims": ["fates_litterclass"],
       "long_name": "Name of the litter classes, for variables associated with dimension fates_litterclass",
       "units": "unitless - string",
-      "data": ["twig", "small branch", "large branch", "trunk", "dead leaves", "live grass"]
+      "data": ["twig", "small branch", "large branch", "trunk", "dead leaves", "live grass", "moss"]
     },
     "fates_frag_cwd_frac":{
       "dtype": "float",
