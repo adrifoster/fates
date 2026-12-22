@@ -6,6 +6,7 @@ program FatesTestFuel
   use FatesArgumentUtils,          only : command_line_arg
   use FatesUnitTestParamReaderMod, only : ReadParameters
   use SyntheticFuelModels,         only : fuel_models_array_class
+  use SyntheticFuelModels,         only : upland_fuel_model, lowland_fuel_model
   use SFFireWeatherMod,            only : fire_weather
   use SFNesterovMod,               only : nesterov_index
   use FatesFuelMod,                only : fuel_type
@@ -43,7 +44,8 @@ program FatesTestFuel
   character(len=*), parameter :: out_file = 'fuel_out.nc' ! output file 
   
   ! fuel models to test
-  integer, parameter, dimension(3) :: fuel_models = (/102, 183, 164/)
+  integer, parameter, dimension(5) :: fuel_models = (/102, 183, 164, upland_fuel_model, &
+    lowland_fuel_model/)
   
   ! number of fuel models to test
   num_fuel_models = size(fuel_models)

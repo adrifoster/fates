@@ -223,32 +223,23 @@ contains
     param_p => pstruct%GetParamFromName("fates_frag_cwd_frac")
     SF_val_CWD_frac(:) = param_p%r_data_1d(:)
 
-    param_p => pstruct%GetParamFromName("fates_frag_maxdecomp")
-    SF_val_max_decomp(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_frag_maxdecomp", SF_val_max_decomp)
     
-    param_p => pstruct%GetParamFromName("fates_fire_SAV")
-    SF_val_SAV(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_SAV", SF_val_SAV)
     
-    param_p => pstruct%GetParamFromName("fates_fire_FBD")
-    SF_val_FBD(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_FBD", SF_val_FBD)
     
-    param_p => pstruct%GetParamFromName("fates_fire_min_moisture")
-    SF_val_min_moisture(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_min_moisture", SF_val_min_moisture)
     
-    param_p => pstruct%GetParamFromName("fates_fire_mid_moisture")
-    SF_val_mid_moisture(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_mid_moisture", SF_val_mid_moisture)
     
-    param_p => pstruct%GetParamFromName("fates_fire_low_moisture_Coeff")
-    SF_val_low_moisture_Coeff(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_low_moisture_Coeff", SF_val_low_moisture_Coeff)
 
-    param_p => pstruct%GetParamFromName("fates_fire_low_moisture_Slope")
-    SF_val_low_moisture_Slope(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_low_moisture_Slope", SF_val_low_moisture_Slope)
     
-    param_p => pstruct%GetParamFromName("fates_fire_mid_moisture_Coeff")
-    SF_val_mid_moisture_Coeff(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_mid_moisture_Coeff", SF_val_mid_moisture_Coeff)
     
-    param_p => pstruct%GetParamFromName("fates_fire_mid_moisture_Slope")
-    SF_val_mid_moisture_Slope(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_mid_moisture_Slope", SF_val_mid_moisture_Slope)
     
     param_p => pstruct%GetParamFromName("fates_rxfire_temp_upthreshold")
     SF_val_rxfire_tpup = param_p%r_data_scalar
@@ -302,5 +293,37 @@ contains
     SF_val_crownfire_inter_lfmc = param_p%r_data_scalar
     
   end subroutine TransferParamsSpitFire
+
+  ! ======================================================================
+
+  subroutine GetFuelClassParam(pstruct, param_name, values)
+    !
+    ! DESCRIPTION:
+    ! Reads a parameter dimensioned by fates_litterclass and checks that the 
+    ! parameter file has the same number of fuel classes as the code
+    !
+
+    ! ARGUMENTS:
+    type(params_type), intent(inout) :: pstruct                    ! all parameters
+    character(len=*),  intent(in)    :: param_name                 ! parameter name
+    real(r8),          intent(out)   :: values(num_fuel_classes)   ! parameter values
+
+    ! LOCALS:
+    type(param_type), pointer :: param_p ! pointer to parameter
+
+    param_p => pstruct%GetParamFromName(param_name)
+
+    if (size(param_p%r_data_1d) /= num_fuel_classes) then
+      write(fates_log(),*) 'Parameter ', trim(param_name), ' has ', size(param_p%r_data_1d), &
+        ' fuel (litter) classes, but FATES expects ', num_fuel_classes, '.'
+      write(fates_log(),*) 'The fates_litterclass dimension of the parameter file must match'
+      write(fates_log(),*) 'FatesFuelClassesMod (twig, small branch, large branch, trunk,'
+      write(fates_log(),*) 'dead leaves, live grass, moss).'
+      call endrun(msg=errMsg(sourcefile, __LINE__))
+    end if
+
+    values(:) = param_p%r_data_1d(:)
+
+  end subroutine GetFuelClassParam
 
 end module SFParamsMod
