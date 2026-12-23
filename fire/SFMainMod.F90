@@ -52,6 +52,7 @@ module SFMainMod
   public :: DetermineFireType
   public :: CalculateNonRxFracBurnt
   public :: CalculateCrownFire
+  public :: UpdatePatchCanopyFuel
 
   ! ======================================================================================
 
@@ -200,51 +201,19 @@ contains
   subroutine UpdateCanopyFuelCharacteristics(currentSite, bc_in)
     !
     ! DESCRIPTION:
-    ! Calculate canopy fuel load (sum of all 1 hour live fuels, in kg biomass),
-    ! canopy base height (minimum canopy height at which canopy fuel bed density > 0.011 kg/m3 for 
-    ! vertical fire spread through canopy), and canopy bulk desity (kg biomass/m3)
+    ! Calculate canopy fuel characteristics on each patch of the site
+    ! (see UpdatePatchCanopyFuel)
     !
-    use FatesLitterMod,         only : ncwd
-    use SFParamsMod,            only : SF_val_CWD_frac
-    use FatesLitterMod,         only : adjust_SF_CWD_frac
-    use CrownFireEquationsMod,  only : MaxHeight
-    use CrownFireEquationsMod,  only : BiomassBin
-    use CrownFireEquationsMod,  only : LiveFuelMoistureContent
     use EDTypesMod,             only : numWaterMem
-    use FatesInterfaceTypesMod, only : hlm_use_planthydro
-    use FatesConstantsMod,      only : denh2o => dens_fresh_liquid_water
-    use FatesHydraulicsMemMod,  only : n_hypool_leaf
-    use FatesHydraulicsMemMod,  only : ed_cohort_hydr_type
-    use SFParamsMod,            only : SF_val_crownfire_min_lfmc, SF_val_crownfire_coeff_lfmc, &
-                                       SF_val_crownfire_smp_lfmc, SF_val_crownfire_lai_lfmc, &
-                                       SF_val_crownfire_inter_lfmc
 
     ! ARGUMENTS:
     type(ed_site_type), intent(inout), target :: currentSite  ! site object
     type(bc_in_type),   intent(in)            :: bc_in
 
-   
-    type(fates_patch_type),   pointer  :: currentPatch   ! FATES patch
-    type(fates_cohort_type),   pointer :: currentCohort  ! FATES cohort
-    type(ed_cohort_hydr_type), pointer :: ccohort_hydr   ! current cohort hyro-derived type
-
-    ! Locals:
-    real(r8) ::  crown_depth          ! depth of crown [m]
-    real(r8) ::  cbh_co               ! canopy base height of cohort [m]
-    real(r8) ::  max_height           ! max cohort height on patch (m)
-    real(r8) ::  woody_c              ! above-ground tree struct and sapwood biomass in cohort (kgC)
-    real(r8) ::  leaf_c               ! leaf carbon (kgC)
-    real(r8) ::  sapw_c               ! sapwood carbon (kgC)
-    real(r8) ::  struct_c             ! structure carbon (kgC)
-    real(r8) ::  canopy_fuel_1h               ! leaf + 1-hour woody fuel [kg biomass]
-    real(r8) ::  SF_val_CWD_frac_adj(ncwd)    ! adjusted fractional allocation of woody biomass to coarse wood debris pool
-    real(r8) ::  mean_10day_smp(numpft)       ! averaged 10 day soil matric potential for each PFT 
-    real(r8) ::  water_mass                   ! canopy water mass per individual plant (kgH2O/plant)
-    integer  ::  ipft                         ! pft index
-    real(r8), allocatable :: biom_matrix(:)   ! matrix to track biomass from bottom to top
-
-    ! Parameters
-    real(r8), parameter :: carbon_2_biomass = 0.45_r8
+    ! LOCALS:
+    type(fates_patch_type), pointer :: currentPatch   ! FATES patch
+    real(r8) ::  mean_10day_smp(numpft)  ! averaged 10 day soil matric potential for each PFT 
+    integer  ::  ipft                    ! pft index
 
     ! update site level soil matric potential for each PFT
     mean_10day_smp(:) = 0.0_r8
@@ -261,107 +230,161 @@ contains
 
     do while(associated(currentPatch))
       if (currentPatch%nocomp_pft_label /= nocomp_bareground) then
-        !zero Patch level variables
-        max_height                            = 0.0_r8
-        currentPatch%fuel%canopy_fuel_load    = 0.0_r8
-        currentPatch%fuel%canopy_bulk_density = 0.0_r8
-        currentPatch%fuel%canopy_base_height  = 0.0_r8
-        currentPatch%fuel%canopy_water_content = 0.0_r8
-      
-        ! find the max cohort height to set the upper bounds of biom_matrix
-        currentCohort=>currentPatch%tallest
-        do while(associated(currentCohort))
-
-          if ( int(prt_params%woody(currentCohort%pft)) == itrue) then !trees
-
-            call MaxHeight(currentCohort%height, max_height)         
-          end if ! trees only
-          currentCohort => currentCohort%shorter;
-        end do ! end cohort loop
-
-        !allocate and initialize biom_matrix
-        allocate(biom_matrix(0:int(max_height)))
-        biom_matrix(:) = 0.0_r8
-    
-
-        !loop across cohorts to calculate canopy fuel load by 1m height bin
-        currentCohort => currentPatch%tallest
-        
-        do while(associated(currentCohort))
-          !zero cohort level variables
-          woody_c            = 0.0_r8
-          leaf_c             = 0.0_r8
-          sapw_c             = 0.0_r8
-          struct_c           = 0.0_r8
-          crown_depth        = 0.0_r8
-          cbh_co             = 0.0_r8
-          SF_val_CWD_frac_adj(ncwd) = 0.0_r8
-
-      
-          ! Calculate crown 1hr fuel biomass (leaf, twig sapwood, twig structural biomass)
-          if ( int(prt_params%woody(currentCohort%pft)) == itrue) then
-            ! calculate canopy base height for cohort, this is a different concept than the canopy fuel bed base height
-            call CrownDepth(currentCohort%height,currentCohort%pft,crown_depth)
-            cbh_co = currentCohort%height - crown_depth
-        
-            leaf_c   = currentCohort%prt%GetState(leaf_organ, carbon12_element)
-            sapw_c   = currentCohort%prt%GetState(sapw_organ, carbon12_element)
-            struct_c = currentCohort%prt%GetState(struct_organ, carbon12_element)
-  
-            woody_c  = currentCohort%n * (prt_params%allom_agb_frac(currentCohort%pft)* &
-                        (sapw_c + struct_c)) / carbon_2_biomass
-            leaf_c   = currentCohort%n * leaf_c / carbon_2_biomass
-            
-            call adjust_SF_CWD_frac(currentCohort%dbh, ncwd, SF_val_CWD_frac, SF_val_CWD_frac_adj)
-
-            ! update canopy fuel load 
-            call currentPatch%fuel%CalculateCanopyFuelLoad(leaf_c, woody_c,  &
-            SF_val_CWD_frac_adj, canopy_fuel_1h)
-            currentCohort%canopy_fuel_1h = canopy_fuel_1h
-            ! 1m biomass bin
-            call BiomassBin(cbh_co, currentCohort%height, crown_depth, canopy_fuel_1h, biom_matrix)
-
-            ! calculate live canopy water content for current cohort 
-            ! either using statistic model- or hydro-derived cwc 
-            if (hlm_use_planthydro == itrue) then
-               ccohort_hydr => currentCohort%co_hydr
-               water_mass = ccohort_hydr%th_ag(n_hypool_leaf) * ccohort_hydr%v_ag(n_hypool_leaf) * &
-                            denh2o * currentCohort%n
-               currentCohort%lfmc = water_mass / leaf_c * 100.0_r8 ! leaf water content in percent
-            else
-              currentCohort%lfmc = LiveFuelMoistureContent(currentCohort%treelai, &
-                       mean_10day_smp(currentCohort%pft), &
-                       SF_val_crownfire_min_lfmc, SF_val_crownfire_coeff_lfmc, &
-                       SF_val_crownfire_smp_lfmc, SF_val_crownfire_lai_lfmc, SF_val_crownfire_inter_lfmc)
-            end if
-
-          end if ! trees only
-          currentCohort => currentCohort%shorter;
-        end do ! end cohort loop
-
-        ! loop across cohorts to calculate patch level canopy water content
-        ! weighted by the cohort 1 hour canopy fuel
-        currentCohort => currentPatch%tallest
-
-        do while(associated(currentCohort))
-         if ( int(prt_params%woody(currentCohort%pft)) == itrue) then 
-            call currentPatch%fuel%CanopyWaterContent(currentCohort%lfmc, &
-            currentCohort%canopy_fuel_1h)
-         end if
-         currentCohort => currentCohort%shorter;
-        end do
-
-        biom_matrix(:) = biom_matrix(:) / currentPatch%area ! kg biomass / m3
-        ! update canopy fuel bulk density and canopy base height
-        call currentPatch%fuel%CalculateCanopyBulkDensity(biom_matrix, max_height)
-
-        deallocate(biom_matrix)
-
+        call UpdatePatchCanopyFuel(currentPatch, mean_10day_smp)
       end if ! nocomp_bareground 
       currentPatch => currentPatch%younger;
     end do ! end patch loop
 
   end subroutine UpdateCanopyFuelCharacteristics
+
+  !---------------------------------------------------------------------------------------
+
+  subroutine UpdatePatchCanopyFuel(patch, mean_10day_smp)
+    !
+    ! DESCRIPTION:
+    ! Calculate canopy fuel load (sum of all 1 hour live fuels, in kg biomass),
+    ! canopy base height (minimum canopy height at which canopy fuel bed density > 0.011 kg/m3 for 
+    ! vertical fire spread through canopy), canopy bulk desity (kg biomass/m3), and 
+    ! canopy water content (%) for a single patch
+    !
+    ! Operates on a single patch so it can be called outside of a site structure
+    ! (e.g. functional tests)
+    !
+    use FatesLitterMod,         only : ncwd
+    use SFParamsMod,            only : SF_val_CWD_frac
+    use FatesLitterMod,         only : adjust_SF_CWD_frac
+    use CrownFireEquationsMod,  only : MaxHeight
+    use CrownFireEquationsMod,  only : BiomassBin
+    use CrownFireEquationsMod,  only : LiveFuelMoistureContent
+    use FatesInterfaceTypesMod, only : hlm_use_planthydro
+    use FatesConstantsMod,      only : denh2o => dens_fresh_liquid_water
+    use FatesHydraulicsMemMod,  only : n_hypool_leaf
+    use FatesHydraulicsMemMod,  only : ed_cohort_hydr_type
+    use SFParamsMod,            only : SF_val_crownfire_min_lfmc, SF_val_crownfire_coeff_lfmc, &
+                                       SF_val_crownfire_smp_lfmc, SF_val_crownfire_lai_lfmc, &
+                                       SF_val_crownfire_inter_lfmc
+
+    ! ARGUMENTS:
+    type(fates_patch_type), intent(inout), target :: patch                  ! patch object
+    real(r8),               intent(in)            :: mean_10day_smp(:) ! averaged 10 day soil matric potential for each PFT [mm]
+
+    type(fates_cohort_type),   pointer :: currentCohort  ! FATES cohort
+    type(ed_cohort_hydr_type), pointer :: ccohort_hydr   ! current cohort hyro-derived type
+
+    ! Locals:
+    real(r8) ::  crown_depth          ! depth of crown [m]
+    real(r8) ::  cbh_co               ! canopy base height of cohort [m]
+    real(r8) ::  max_height           ! max cohort height on patch (m)
+    real(r8) ::  woody_c              ! above-ground tree struct and sapwood biomass in cohort (kgC)
+    real(r8) ::  leaf_c               ! leaf carbon (kgC)
+    real(r8) ::  sapw_c               ! sapwood carbon (kgC)
+    real(r8) ::  struct_c             ! structure carbon (kgC)
+    real(r8) ::  canopy_fuel_1h               ! leaf + 1-hour woody fuel [kg biomass]
+    real(r8) ::  SF_val_CWD_frac_adj(ncwd)    ! adjusted fractional allocation of woody biomass to coarse wood debris pool
+    real(r8) ::  water_mass                   ! canopy water mass per individual plant (kgH2O/plant)
+    real(r8), allocatable :: biom_matrix(:)   ! matrix to track biomass from bottom to top
+
+    ! Parameters
+    real(r8), parameter :: carbon_2_biomass = 0.45_r8
+
+    !zero Patch level variables
+    max_height                            = 0.0_r8
+    patch%fuel%canopy_fuel_load    = 0.0_r8
+    patch%fuel%canopy_bulk_density = 0.0_r8
+    patch%fuel%canopy_base_height  = 0.0_r8
+    patch%fuel%canopy_water_content = 0.0_r8
+  
+    ! find the max cohort height to set the upper bounds of biom_matrix
+    currentCohort=>patch%tallest
+    do while(associated(currentCohort))
+
+      if ( int(prt_params%woody(currentCohort%pft)) == itrue) then !trees
+
+        call MaxHeight(currentCohort%height, max_height)         
+      end if ! trees only
+      currentCohort => currentCohort%shorter;
+    end do ! end cohort loop
+
+    !allocate and initialize biom_matrix
+    allocate(biom_matrix(0:int(max_height)))
+    biom_matrix(:) = 0.0_r8
+
+
+    !loop across cohorts to calculate canopy fuel load by 1m height bin
+    currentCohort => patch%tallest
+    
+    do while(associated(currentCohort))
+      !zero cohort level variables
+      woody_c            = 0.0_r8
+      leaf_c             = 0.0_r8
+      sapw_c             = 0.0_r8
+      struct_c           = 0.0_r8
+      crown_depth        = 0.0_r8
+      cbh_co             = 0.0_r8
+      SF_val_CWD_frac_adj(ncwd) = 0.0_r8
+
+  
+      ! Calculate crown 1hr fuel biomass (leaf, twig sapwood, twig structural biomass)
+      if ( int(prt_params%woody(currentCohort%pft)) == itrue) then
+        ! calculate canopy base height for cohort, this is a different concept than the canopy fuel bed base height
+        call CrownDepth(currentCohort%height,currentCohort%pft,crown_depth)
+        cbh_co = currentCohort%height - crown_depth
+    
+        leaf_c   = currentCohort%prt%GetState(leaf_organ, carbon12_element)
+        sapw_c   = currentCohort%prt%GetState(sapw_organ, carbon12_element)
+        struct_c = currentCohort%prt%GetState(struct_organ, carbon12_element)
+  
+        woody_c  = currentCohort%n * (prt_params%allom_agb_frac(currentCohort%pft)* &
+                    (sapw_c + struct_c)) / carbon_2_biomass
+        leaf_c   = currentCohort%n * leaf_c / carbon_2_biomass
+        
+        call adjust_SF_CWD_frac(currentCohort%dbh, ncwd, SF_val_CWD_frac, SF_val_CWD_frac_adj)
+
+        ! update canopy fuel load 
+        call patch%fuel%CalculateCanopyFuelLoad(leaf_c, woody_c,  &
+        SF_val_CWD_frac_adj, canopy_fuel_1h)
+        currentCohort%canopy_fuel_1h = canopy_fuel_1h
+        ! 1m biomass bin
+        call BiomassBin(cbh_co, currentCohort%height, crown_depth, canopy_fuel_1h, biom_matrix)
+
+        ! calculate live canopy water content for current cohort 
+        ! either using statistic model- or hydro-derived cwc 
+        if (hlm_use_planthydro == itrue) then
+           ccohort_hydr => currentCohort%co_hydr
+           water_mass = ccohort_hydr%th_ag(n_hypool_leaf) * ccohort_hydr%v_ag(n_hypool_leaf) * &
+                        denh2o * currentCohort%n
+           currentCohort%lfmc = water_mass / leaf_c * 100.0_r8 ! leaf water content in percent
+        else
+          currentCohort%lfmc = LiveFuelMoistureContent(currentCohort%treelai, &
+                   mean_10day_smp(currentCohort%pft), &
+                   SF_val_crownfire_min_lfmc, SF_val_crownfire_coeff_lfmc, &
+                   SF_val_crownfire_smp_lfmc, SF_val_crownfire_lai_lfmc, SF_val_crownfire_inter_lfmc)
+        end if
+
+      end if ! trees only
+      currentCohort => currentCohort%shorter;
+    end do ! end cohort loop
+
+    ! loop across cohorts to calculate patch level canopy water content
+    ! weighted by the cohort 1 hour canopy fuel
+    currentCohort => patch%tallest
+
+    do while(associated(currentCohort))
+     if ( int(prt_params%woody(currentCohort%pft)) == itrue) then 
+        call patch%fuel%CanopyWaterContent(currentCohort%lfmc, &
+        currentCohort%canopy_fuel_1h)
+     end if
+     currentCohort => currentCohort%shorter;
+    end do
+
+    biom_matrix(:) = biom_matrix(:) / patch%area ! kg biomass / m3
+    ! update canopy fuel bulk density and canopy base height
+    call patch%fuel%CalculateCanopyBulkDensity(biom_matrix, max_height)
+
+    deallocate(biom_matrix)
+
+
+  end subroutine UpdatePatchCanopyFuel
 
      
       

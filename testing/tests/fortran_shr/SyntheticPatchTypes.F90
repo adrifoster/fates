@@ -9,6 +9,9 @@ module SyntheticPatchTypes
   private
   
   integer, parameter :: chunk_size = 10
+
+  integer, parameter, public :: upland_patch_id = 13  ! upland boreal stand (fire regime test)
+  integer, parameter, public :: lowland_patch_id = 14 ! lowland boreal stand (fire regime test)
   
   ! patch data type to hold data about the synthetic patches
   type, public :: synthetic_patch_type
@@ -282,6 +285,22 @@ module SyntheticPatchTypes
       densities=(/0.0001_r8, 0.002_r8, 0.002_r8, 0.005_r8, 0.01_r8, 0.01_r8, 0.01_r8, 0.01_r8/), &
       pft_ids=(/3, 3, 3, 3, 3, 3, 4, 4/),                                                    &
       canopy_layers=(/1, 1, 1, 1, 1, 2, 2, 2/))
+
+    ! boreal stands: pft ids follow the ABoVE boreal parameter file (1 = white spruce,
+    ! 2 = black spruce, 4 = broadleaf colddecid tree, 5 = broadleaf colddecid shrub)
+    call this%AddPatch(patch_id=lowland_patch_id, patch_name='lowland boreal', area=500.0_r8, &
+      ages=(/5.0_r8, 10.0_r8, 30.0_r8, 40.0_r8, 60.0_r8, 5.0_r8, 10.0_r8/),               &
+      dbhs=(/0.5_r8, 3.0_r8, 7.5_r8, 15.0_r8, 25.0_r8, 0.5_r8, 3.0_r8/),                  &
+      densities=(/0.013_r8, 0.42_r8, 0.187_r8, 0.053_r8, 0.018_r8, 0.089_r8, 0.013_r8/),  &
+      pft_ids=(/2, 2, 2, 2, 2, 5, 5/),                                                    &
+      canopy_layers=(/3, 3, 2, 1, 1, 3, 2/))
+
+    call this%AddPatch(patch_id=upland_patch_id, patch_name='upland boreal', area=500.0_r8, &
+      ages=(/5.0_r8, 10.0_r8, 30.0_r8, 40.0_r8, 60.0_r8, 80.0_r8, 10.0_r8, 5.0_r8, 10.0_r8, 20.0_r8, 5.0_r8, 10.0_r8, 30.0_r8, 40.0_r8/), &
+      dbhs=(/0.5_r8, 3.0_r8, 7.5_r8, 15.0_r8, 25.0_r8, 45.0_r8, 3.0_r8, 0.5_r8, 3.0_r8, 7.5_r8, 0.5_r8, 3.0_r8, 7.5_r8, 15.0_r8/),    &
+      densities=(/0.005_r8, 0.12_r8, 0.13_r8, 0.075_r8, 0.02_r8, 0.005_r8, 0.010_r8, 0.070_r8, 0.035_r8, 0.005_r8, 0.01_r8, 0.005_r8, 0.015_r8, 0.020_r8/),    &
+      pft_ids=(/2, 2, 2, 2, 2, 2, 1, 5, 5, 5, 4, 4, 4, 4/),  &
+      canopy_layers=(/3, 3, 3, 2, 1, 1, 3, 3, 3, 3, 3, 3, 3, 1/))
 
 
 

@@ -413,6 +413,15 @@ module CrownFireEquationsMod
       passive_crownfire = 0
       ! for active crown fire we set CFB to 1
       crown_frac_burnt = 1.0_r8
+    else if(ROS_active <= nearzero .and. ROS_front > ROS_init)then
+      ! FM 10 fuels are at or above their moisture of extinction, so no wind speed can
+      ! sustain an active crown fire: the crowning index is effectively infinite (CrowningIndex
+      ! returns 0 here, which would make ROS_SA the no-wind surface ROS). The surface fire still
+      ! exceeds the initiation threshold, so this is a passive crown fire, and EQ. 28 tends to
+      ! zero as ROS_SA goes to infinity, so no canopy fuel is burnt
+      active_crownfire = 0
+      passive_crownfire = 1
+      crown_frac_burnt = 0.0_r8
     else if(ROS_active < ROS_critical .and. &
     ROS_front > ROS_init .and. ROS_front < ROS_SA)then ! calculation of ROSs are disconnected so check to make sure these are true
       active_crownfire = 0

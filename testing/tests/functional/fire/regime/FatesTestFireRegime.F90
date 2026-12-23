@@ -13,13 +13,16 @@ program FatesTestFireRegime
   !     - prescribed fire is off
   !     - fire intensity is computed every day as a potential intensity, whether or not
   !       a fire occurs
-  !     - canopy fuel properties are static, set per ecosystem rather than from cohorts
+  !     - vegetation is static: tree/grass/bare fractions and canopy fuel properties are
+  !       derived once from each ecosystem's synthetic cohorts (no growth or mortality)
   !     - crown fire is always on (hlm_use_crown_fire is not consulted) and is checked
   !       on days with a wildfire
   !
   !   NOTE: fuel moisture depends on the (shared) Nesterov index, except for moss
   !   moisture, which is set per ecosystem (see SyntheticEcosystems). Ecosystems
-  !   otherwise differ only through fuel loading, vegetation structure, and canopy fuel.
+  !   otherwise differ only through fuel loading, vegetation (stand structure and the
+  !   canopy fuel derived from it), and the soil matric potential used for canopy
+  !   water content.
   !
 
   use FatesConstantsMod,           only : r8 => fates_r8
@@ -30,6 +33,7 @@ program FatesTestFireRegime
   use FatesTestFireMod,            only : ReadDatmData
   use SyntheticEcosystems,         only : synthetic_ecosystem, GetSyntheticEcosystems
   use SyntheticEcosystems,         only : ecosystem_name_len
+  use FatesFactoryMod,             only : InitializeGlobals
   use SyntheticFuelModels,         only : fuel_models_array_class
   use SFNesterovMod,               only : nesterov_index
   use FatesFuelMod,                only : fuel_type, CalculateFuelMoistureNesterov
@@ -99,6 +103,8 @@ program FatesTestFireRegime
 
   ! CONSTANTS:
   character(len=*), parameter :: out_file = 'fire_regime_out.nc' ! output file
+  integer,          parameter :: num_levsoil = 10                ! number of soil layers (synthetic patches)
+  real(r8),         parameter :: step_size = 1800.0_r8           ! model step size, for global setup [s]
 
   ! read in parameter file name and DATM file from command line
   param_file = command_line_arg(1)
@@ -109,9 +115,10 @@ program FatesTestFireRegime
   call ReadDatmData(datm_file, temp_degC, precip, rh, wind)
   n_days = size(temp_degC)
 
-  ! get fuel models and ecosystems
+  ! get fuel models and ecosystems (ecosystem vegetation is built from cohorts)
+  call InitializeGlobals(step_size)
   call fuel_models%GetFuelModels()
-  call GetSyntheticEcosystems(ecosystems)
+  call GetSyntheticEcosystems(ecosystems, num_levsoil)
   n_eco = size(ecosystems)
 
   ! allocate arrays
@@ -197,7 +204,6 @@ program FatesTestFireRegime
         fire(i,e), rx_fire, rxfire_eligible)
 
       ! crown fire: updates ROS_front and FI when the crown burns
-      ! (canopy fuel load is per m2, so pass an area of 1 m2)
       ROS_front_surface(i,e) = ROS_front(i,e)
       FI_surface(i,e) = FI(i,e)
       active_crown_fire(i,e) = 0
@@ -206,7 +212,8 @@ program FatesTestFireRegime
       if (fire(i,e) == itrue) then
         call CalculateCrownFire(fuel(e), fireWeather(e), wind(i)*sec_per_min,             &
           ecosystems(e)%tree_fraction, ecosystems(e)%grass_fraction,                      &
-          ecosystems(e)%bare_fraction, 1.0_r8, TFC_ROS(i,e), ROS_front(i,e), FI(i,e),      &
+          ecosystems(e)%bare_fraction, ecosystems(e)%patch_area, TFC_ROS(i,e),             &
+          ROS_front(i,e), FI(i,e),                                                        &
           active_crown_fire(i,e), passive_crown_fire(i,e), crown_frac_burnt(i,e))
       end if
 
@@ -249,7 +256,7 @@ program FatesTestFireRegime
     integer                                :: idMoist, idMEF, idEW, idROSf, idROSb
     integer                                :: idTFC, idTau, idFI, idFire, idFD, idFB
     integer                                :: idLoad, idFrac, idNTL, idBD, idSAV
-    integer                                :: idTree, idMoss, idFM
+    integer                                :: idTree, idGrass, idMoss, idFM
     integer                                :: idMossM, idMossRM, idMossS, idMossMin
     integer                                :: idROSs, idFIs, idAct, idPas, idCFB
     integer                                :: idCBH, idCBD, idCFL, idCWC, idFIinit
@@ -331,10 +338,12 @@ program FatesTestFireRegime
     call RegDouble('bulk_density', dimIDs(2:2), 'kg m-3', 'fuel bulk density', idBD)
     call RegDouble('SAV', dimIDs(2:2), 'cm-1', 'fuel surface area to volume ratio', idSAV)
     call RegDouble('tree_fraction', dimIDs(2:2), '', 'tree fraction', idTree)
+    call RegDouble('grass_fraction', dimIDs(2:2), '', 'grass fraction', idGrass)
     call RegDouble('canopy_base_height', dimIDs(2:2), 'm', 'canopy base height', idCBH)
     call RegDouble('canopy_bulk_density', dimIDs(2:2), 'kg m-3',                         &
       'canopy fuel bulk density', idCBD)
-    call RegDouble('canopy_fuel_load', dimIDs(2:2), 'kg m-2', 'canopy fuel load', idCFL)
+    call RegDouble('canopy_fuel_load', dimIDs(2:2), 'kg m-2',                            &
+      'canopy fuel load per unit ground area', idCFL)
     call RegDouble('canopy_water_content', dimIDs(2:2), '%', 'canopy water content', idCWC)
     call RegDouble('FI_crown_init', dimIDs(2:2), 'kW m-1',                               &
       'surface fire intensity needed to ignite the crown', idFIinit)
@@ -384,9 +393,10 @@ program FatesTestFireRegime
     call WriteVar(ncid, idBD, bulk_density)
     call WriteVar(ncid, idSAV, SAV)
     call WriteVar(ncid, idTree, ecosystems(:)%tree_fraction)
+    call WriteVar(ncid, idGrass, ecosystems(:)%grass_fraction)
     call WriteVar(ncid, idCBH, ecosystems(:)%canopy_base_height)
     call WriteVar(ncid, idCBD, ecosystems(:)%canopy_bulk_density)
-    call WriteVar(ncid, idCFL, ecosystems(:)%canopy_fuel_load)
+    call WriteVar(ncid, idCFL, ecosystems(:)%canopy_fuel_load/ecosystems(:)%patch_area)
     call WriteVar(ncid, idCWC, ecosystems(:)%canopy_water_content)
     call WriteVar(ncid, idFIinit, FI_crown_init)
     call WriteVar(ncid, idMoss, ecosystems(:)%moss)
