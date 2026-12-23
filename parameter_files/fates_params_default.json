@@ -212,7 +212,7 @@
       "dims": ["fates_pft"],
       "long_name": "the diameter (if any) corresponding to maximum height, diameters may increase beyond this",
       "units": "cm",
-      "data": [1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 3.0, 3.0, 10.0, 2.4, 1.9, 20.0, 20.0, 30.0, 20.0]
+      "data": [1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 3.0, 3.0, 2.0, 2.4, 1.9, 20.0, 20.0, 30.0, 20.0]
     },
     "fates_allom_dmode":{
       "dtype": "integer",
