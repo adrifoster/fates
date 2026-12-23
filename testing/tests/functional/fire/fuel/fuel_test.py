@@ -25,7 +25,22 @@ class FuelTest(FunctionalTest):
         fuel_dat = xr.open_dataset(os.path.join(run_dir, self.out_file))
 
         self.plot_NI_dat(fuel_dat, save_figs, plot_dir)
-        self.plot_moisture_dat(fuel_dat, save_figs, plot_dir)
+        self.plot_FFMC_dat(fuel_dat, save_figs, plot_dir)
+        self.plot_DMC_dat(fuel_dat, save_figs, plot_dir)
+        self.plot_moisture_dat(
+            fuel_dat,
+            "fuel_moisture_NI",
+            "Fuel Moisture calculated using NI",
+            save_figs,
+            plot_dir,
+        )
+        self.plot_moisture_dat(
+            fuel_dat,
+            "fuel_moisture_CFWI",
+            "Fuel Moisture calculated using CFWI",
+            save_figs,
+            plot_dir,
+        )
         self.plot_barchart(
             fuel_dat,
             "fuel_loading",
@@ -158,8 +173,8 @@ class FuelTest(FunctionalTest):
             plt.savefig(fig_name)
 
     @staticmethod
-    def plot_moisture_dat(fuel_dat: xr.Dataset, save_figs: bool, plot_dir: str):
-        """Plot output for fuel moisture
+    def plot_FFMC_dat(fuel_dat: xr.Dataset, save_figs: bool, plot_dir: str):
+        """Plot output for fine fuel moisture code
 
         Args:
             fuel_dat (Xarray Dataset): output fuel data
@@ -168,10 +183,52 @@ class FuelTest(FunctionalTest):
         """
 
         plt.figure()
-        fuel_dat.fuel_moisture.plot(hue="fuel_model")
+        fuel_dat.FFMC.plot()
         plt.xlabel("Time", fontsize=11)
-        plt.ylabel("Fuel Moisture", fontsize=11)
+        plt.ylabel("Fine Fuel Moisture Code", fontsize=11)
 
         if save_figs:
-            fig_name = os.path.join(plot_dir, "fuel_moisture_plot.png")
+            fig_name = os.path.join(plot_dir, "ffmc_plot.png")
+            plt.savefig(fig_name)
+
+    @staticmethod
+    def plot_DMC_dat(fuel_dat: xr.Dataset, save_figs: bool, plot_dir: str):
+        """Plot output for duff moisture code
+
+        Args:
+            fuel_dat (Xarray Dataset): output fuel data
+            save_figs (bool): whether or not to save the figures
+            plot_dir (str): plot directory
+        """
+
+        plt.figure()
+        fuel_dat.DMC.plot()
+        plt.xlabel("Time", fontsize=11)
+        plt.ylabel("Duff Moisture Code", fontsize=11)
+
+        if save_figs:
+            fig_name = os.path.join(plot_dir, "dmc_plot.png")
+            plt.savefig(fig_name)
+
+    @staticmethod
+    def plot_moisture_dat(
+        fuel_dat: xr.Dataset, var: str, ylabel: str, save_figs: bool, plot_dir: str
+    ):
+        """Plot output for fuel moisture
+
+        Args:
+            fuel_dat (Xarray Dataset): output fuel data
+            var (str): fuel moisture variable to plot
+            ylabel (str): y axis label
+            save_figs (bool): whether or not to save the figures
+            plot_dir (str): plot directory
+        """
+
+        plt.figure()
+        fuel_dat[var].plot(hue="fuel_model")
+        plt.xlabel("Time", fontsize=11)
+        plt.ylabel(ylabel, fontsize=11)
+
+        if save_figs:
+            fig_name = os.path.join(plot_dir, f"{var}_plot.png")
             plt.savefig(fig_name)

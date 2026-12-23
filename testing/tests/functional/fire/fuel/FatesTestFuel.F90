@@ -9,16 +9,19 @@ program FatesTestFuel
   use SyntheticFuelModels,         only : upland_fuel_model, lowland_fuel_model
   use SFFireWeatherMod,            only : fire_weather
   use SFNesterovMod,               only : nesterov_index
+  use SFCanadianFireWeatherMod,    only : canadian_fire_weather
   use FatesFuelMod,                only : fuel_type
   use FatesFuelClassesMod,         only : num_fuel_classes
   use SFParamsMod,                 only : SF_val_SAV, SF_val_drying_ratio
   use SFParamsMod,                 only : SF_val_FBD
+  use FatesInterfaceTypesMod,      only : hlm_current_month
   
   implicit none
   
   ! LOCALS:
   type(fuel_models_array_class)                  :: fuel_models_array    ! array of fuel models
-  class(fire_weather),               pointer     :: fireWeather          ! fire weather object
+  class(fire_weather),               pointer     :: fireWeather_NI       ! fire weather object for nesterov index
+  class(fire_weather),               pointer     :: fireWeather_CFW      ! fire weather object for canadian fire weather system
   type(fuel_type),                   allocatable :: fuel(:)              ! fuel objects                          
   character(len=:),                  allocatable :: param_file           ! input parameter file
   character(len=:),                  allocatable :: datm_file            ! input DATM driver file
@@ -27,12 +30,15 @@ program FatesTestFuel
   real(r8),                          allocatable :: rh(:)                ! daily relative humidity [%]
   real(r8),                          allocatable :: wind(:)              ! daily wind speed [m/s]
   real(r8),                          allocatable :: NI(:)                ! Nesterov index
+  real(r8),                          allocatable :: FFMC(:)              ! fine fuel moisture code
+  real(r8),                          allocatable :: DMC(:)               ! duff moisture code
   real(r8),                          allocatable :: fuel_loading(:,:)    ! fuel loading [kgC/m2]
   real(r8),                          allocatable :: non_trunk_loading(:) ! non-trunk fuel loading [kgC/m2]
   real(r8),                          allocatable :: frac_loading(:,:)    ! fractional fuel loading [0-1]
   real(r8),                          allocatable :: fuel_BD(:)           ! bulk density of fuel [kg/m3]
   real(r8),                          allocatable :: fuel_SAV(:)          ! fuel surface area to volume ratio [/cm]
-  real(r8),                          allocatable :: fuel_moisture(:,:)   ! fuel moisture [m3/m3]
+  real(r8),                          allocatable :: fuel_moisture_NI(:,:) ! fuel moisture calculated using NI [m3/m3]
+  real(r8),                          allocatable :: fuel_moisture_CF(:,:) ! fuel moisture calculated using canadian fire weather [m3/m3]]
   real(r8),                          allocatable :: fuel_MEF(:,:)        ! fuel moisture of extinction [m3/m3
   character(len=100),                allocatable :: fuel_names(:)        ! names of fuel models
   character(len=2),                  allocatable :: carriers(:)          ! carriers of fuel models
@@ -42,6 +48,8 @@ program FatesTestFuel
   ! CONSTANTS:
   integer,          parameter :: n_days = 365             ! number of days to run simulation
   character(len=*), parameter :: out_file = 'fuel_out.nc' ! output file 
+  real(r8),               parameter :: latitude = 65.0_r8       ! latitude to run [degrees]
+  integer, dimension(12), parameter :: last_day = [31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365] ! last julian day in month
   
   ! fuel models to test
   integer, parameter, dimension(5) :: fuel_models = (/102, 183, 164, upland_fuel_model, &
@@ -56,7 +64,10 @@ program FatesTestFuel
   allocate(rh(n_days))
   allocate(wind(n_days))
   allocate(NI(n_days))
-  allocate(fuel_moisture(n_days, num_fuel_models))
+  allocate(FFMC(n_days))
+  allocate(DMC(n_days))
+  allocate(fuel_moisture_NI(n_days, num_fuel_models))
+  allocate(fuel_moisture_CF(n_days, num_fuel_models))
   allocate(fuel_MEF(n_days, num_fuel_models))
   allocate(fuel_loading(num_fuel_classes, num_fuel_models))
   allocate(frac_loading(num_fuel_classes, num_fuel_models))
@@ -76,9 +87,11 @@ program FatesTestFuel
   ! read in DATM data
   call ReadDatmData(datm_file, temp_degC, precip, rh, wind)
   
-  ! set up fire weather class
-  allocate(nesterov_index :: fireWeather)
-  call fireWeather%Init()
+  ! set up fire weather classes
+  allocate(nesterov_index :: fireWeather_NI)
+  allocate(canadian_fire_weather :: fireWeather_CFW)
+  call fireWeather_CFW%Init()
+  call fireWeather_NI%Init()
   
   ! set up fuel objects and calculate loading
   allocate(fuel(num_fuel_models))
@@ -106,21 +119,37 @@ program FatesTestFuel
   end do
   
   ! run on time steps
+  hlm_current_month = 1
   do i = 1, n_days
-    call fireWeather%UpdateIndex(temp_degC(i), precip(i), rh(i), wind(i))
-    NI(i) = fireWeather%fire_weather_index
+    
+    ! increment hlm_current_month
+    if (i > last_day(hlm_current_month)) hlm_current_month = hlm_current_month + 1
+    
+    call fireWeather_NI%UpdateIndex(temp_degC(i), precip(i), rh(i), wind(i), latitude)
+    call fireWeather_CFW%UpdateIndex(temp_degC(i), precip(i), rh(i), wind(i), latitude)
+    
+    NI(i) = fireWeather_NI%fire_weather_index
+    
+    select type (fireWeather_CFW)
+      class is (canadian_fire_weather)
+        FFMC(i) = fireWeather_CFW%ffmc
+        DMC(i) = fireWeather_CFW%dmc
+    end select
     
     ! calculate fuel moisture [m3/m3]
     do f = 1, num_fuel_models
-      call fuel(f)%UpdateFuelMoisture(SF_val_SAV, SF_val_drying_ratio, fireWeather)
-      fuel_moisture(i, f) = fuel(f)%average_moisture_notrunks
+      call fuel(f)%UpdateFuelMoisture(SF_val_SAV, SF_val_drying_ratio, fireWeather_NI)
+      fuel_moisture_NI(i, f) = fuel(f)%average_moisture_notrunks
+      
+      call fuel(f)%UpdateFuelMoisture(SF_val_SAV, SF_val_drying_ratio, fireWeather_CFW)
+      fuel_moisture_CF(i, f) = fuel(f)%average_moisture_notrunks
       fuel_MEF(i, f) = fuel(f)%MEF_notrunks
     end do
   end do 
   
   ! write out data
   call WriteFireData(out_file, n_days, num_fuel_models, temp_degC, precip, rh, NI,       &
-    fuel_loading, frac_loading, fuel_BD, fuel_SAV, non_trunk_loading, fuel_moisture,         &
-    fuel_MEF, fuel_models, carriers)
+    FFMC, DMC, fuel_loading, frac_loading, fuel_BD, fuel_SAV, non_trunk_loading,         &
+    fuel_moisture_NI, fuel_moisture_CF, fuel_MEF, fuel_models, carriers)
   
 end program FatesTestFuel

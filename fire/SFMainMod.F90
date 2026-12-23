@@ -141,7 +141,7 @@ contains
     currentSite%wind = wind*sec_per_min
 
     ! update fire weather index
-    call currentSite%fireWeather%UpdateIndex(temp_C, precip, rh, wind)
+    call currentSite%fireWeather%UpdateIndex(temp_C, precip, rh, wind, currentSite%lat)
 
     ! update prescribed fire burn window
     call currentSite%fireWeather%UpdateRxfireBurnWindow(hlm_use_managed_fire, temp_C, rh, wind, &

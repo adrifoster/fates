@@ -105,6 +105,7 @@ program FatesTestFireRegime
   character(len=*), parameter :: out_file = 'fire_regime_out.nc' ! output file
   integer,          parameter :: num_levsoil = 10                ! number of soil layers (synthetic patches)
   real(r8),         parameter :: step_size = 1800.0_r8           ! model step size, for global setup [s]
+  real(r8),         parameter :: latitude = 65.0_r8            ! site latitude [degrees] (not used by the Nesterov index)
 
   ! read in parameter file name and DATM file from command line
   param_file = command_line_arg(1)
@@ -152,7 +153,7 @@ program FatesTestFireRegime
     do e = 1, n_eco
 
       ! fire weather [m/min for wind]
-      call fireWeather(e)%UpdateIndex(temp_degC(i), precip(i), rh(i), wind(i))
+      call fireWeather(e)%UpdateIndex(temp_degC(i), precip(i), rh(i), wind(i), latitude)
       call fireWeather(e)%UpdateEffectiveWindSpeed(wind(i)*sec_per_min,                  &
         ecosystems(e)%tree_fraction, ecosystems(e)%grass_fraction,                       &
         ecosystems(e)%bare_fraction)
