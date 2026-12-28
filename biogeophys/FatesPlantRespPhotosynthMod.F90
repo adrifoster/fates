@@ -469,7 +469,11 @@ contains
                         ! sink below the ground snow line, then the effective
                         ! LAI and SAI start to shrink to zero, as well as
                         ! the difference between vaitop and vaibot.
-                        if(currentCohort%treesai>0._r8)then
+                        ! Test total veg area, not stem area alone: a cohort with leaf
+                        ! but no stem area (e.g. moss, fates_allom_sai_scaler = 0) must
+                        ! still get a leaf-area profile, or the two-stream path below
+                        ! gives it no absorbed light. VegAreaLayer handles zero SAI.
+                        if((currentCohort%treelai+currentCohort%treesai)>0._r8)then
                            do iv = 1,currentCohort%nv
                               call VegAreaLayer(currentCohort%treelai, &
                                    currentCohort%treesai,              &
