@@ -570,18 +570,21 @@ module FatesFuelMod
       ! Locals:
       real(r8) :: canopy_top_height             ! the highest point at which biomass density is > minimum canopy fuel density [m]
       integer  :: ih                            ! biomass bin counter
+      logical  :: found_canopy                  ! true if any bin exceeds the minimum canopy fuel density
 
       ! Params:
       real(r8), parameter :: min_density_canopy_fuel = 0.011_r8   ! minimum canopy fuel density for propogating canopy fire
                                                                   ! vertically through canopy.
                                                                   ! Scott and Reinhardt 2001 RMRS-RP-29
 
+      found_canopy = .false.
+
       ! loop from 1m to 70m to find CBH
       do ih=0,int(max_height)
         if (biom_matrix(ih) > min_density_canopy_fuel) then
           this%canopy_base_height = dble(ih) + 1.0_r8   ! the dimension index of biom_matrix is a ronded-down integer of cohort height
                                                    ! add 1 to be conservative when searching for CBH
-
+          found_canopy = .true.
           exit
         else                                            ! when this is an open stand that there is no such a height, use max_height
           this%canopy_base_height = max_height
@@ -603,9 +606,10 @@ module FatesFuelMod
 
       ! XLG: We now only calculate canopy bulk density for fuels between
       ! canopy base and top height 
-      if ((canopy_top_height - this%canopy_base_height) > nearzero) then
+      ! Both heights are bin tops, so the summed 1 m bins span top - base + 1 m
+      if (found_canopy) then
         this%canopy_bulk_density = sum(biom_matrix(int(this%canopy_base_height-1.0_r8):int(canopy_top_height-1.0_r8))) / &
-        (canopy_top_height - this%canopy_base_height)
+        (canopy_top_height - this%canopy_base_height + 1.0_r8)
       else
         this%canopy_bulk_density = 0.0_r8
       end if
