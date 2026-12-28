@@ -62,11 +62,6 @@ module FatesFuelMod
   ! Public so that unit tests can assert against it rather than restating its value.
   real(r8), parameter, public :: max_grass_frac = 0.8_r8 ! maximum fraction burnt for live grass fuels
 
-  ! Public for the same reason: unit tests need the moisture of extinction that
-  ! UpdateFuelMoisture normalizes by, and reimplementing it in the test would let the two
-  ! drift apart silently.
-  public :: MoistureOfExtinction
-
   contains 
 
     subroutine Init(this)
