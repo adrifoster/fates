@@ -16,6 +16,7 @@ module FatesTestLeafPhotoMod
   use LeafBiophysicsMod,      only : GetCanopyGasParameters
   use LeafBiophysicsMod,      only : LeafLayerBiophysicalRates
   use LeafBiophysicsMod,      only : LeafLayerPhotosynthesis
+  use LeafBiophysicsMod,      only : ci_tol_moss
   use LeafBiophysicsMod,      only : LeafLayerMaintenanceRespiration_Ryan_1991
   use LeafBiophysicsMod,      only : LeafLayerMaintenanceRespiration_Atkin_etal_2017
   
@@ -157,7 +158,8 @@ module FatesTestLeafPhotoMod
     call LeafLayerPhotosynthesis(par_abs, pft, cap%vcmax, cap%jmax, cap%kp,       &
       cap%gs0, cap%gs1, cap%gs2, veg_tempk, can_press, can_co2_ppress,            &
       can_o2_ppress, veg_esat, gb, can_vpress, mm_kco2, mm_ko2, co2_cpoint,       &
-      cap%lmr, ci_tol, agross, gs, anet, c13disc, ci, solve_iter, is_moss,        &
+      cap%lmr, merge(ci_tol_moss, ci_tol, is_moss), agross, gs, anet, c13disc,    &
+      ci, solve_iter, is_moss,                                                    &
       fwet_moss_film)
       
   end subroutine EvaluateLeafPhotosynthesis

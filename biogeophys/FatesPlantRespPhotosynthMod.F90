@@ -76,6 +76,7 @@ module FATESPlantRespPhotosynthMod
   use LeafBiophysicsMod, only : rsmax0
   use LeafBiophysicsMod, only : DecayCoeffVcmax
   use LeafBiophysicsMod, only : VeloToMolarCF
+  use LeafBiophysicsMod, only : ci_tol_moss
   use FatesRadiationMemMod, only : idirect
   
   ! CIME Globals
@@ -880,7 +881,7 @@ contains
                                          mm_ko2,                             &  ! in
                                          co2_cpoint,                         &  ! in
                                          lmr_z(iv,ft,cl),                    &  ! in
-                                         ci_tol,                             &  ! in
+                                         merge(ci_tol_moss, ci_tol, is_moss), &  ! in (moss: tighter tolerance)
                                          psn_ll,                             &  ! out
                                          gstoma_ll,                          &  ! out
                                          anet_ll,                            &  ! out

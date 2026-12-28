@@ -120,6 +120,14 @@ module LeafBiophysicsMod
   integer,  parameter :: co2_film_exponent = 12          ! exponent on the dry (film-free) fraction
   real(r8), parameter :: co2_film_dryfrac_min = 0.1_r8   ! floor on the dry fraction, pre-exponent
 
+  ! Absolute convergence tolerance on intracellular CO2 for a moss (non-vascular) cohort [Pa].
+  ! Moss ci sits close to the CO2 compensation point, and the moss conductance term
+  ! (MossDruelConductance) divides by ci - co2_cpoint, so the vascular tolerance (0.5 Pa)
+  ! leaves moss gs, and to a lesser degree agross and ci, jagged from one set of inputs
+  ! to the next. Callers pass this instead of their vascular tolerance when is_moss is
+  ! true. Public so that the functional test uses the same value.
+  real(r8), public, parameter :: ci_tol_moss = 0.01_r8
+
   ! Alternatively, Gross Assimilation can be used to estimate
   ! leaf co2 partial pressure and therefore conductance. The default
   ! is to use anet
