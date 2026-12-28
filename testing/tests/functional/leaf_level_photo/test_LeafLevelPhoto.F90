@@ -24,7 +24,8 @@ program FatesLeafLevelPhoto
   ! host the two differ: the first is the wetter of the top soil layer and the moss
   ! canopy, the second is the moss canopy alone. A sixth sweep varies the film wetness
   ! in [0, 1] with the capacity wetness held at default_moss_wetness; the other sweeps
-  ! hold both at default_moss_wetness. For vascular PFTs the wetness is ignored and
+  ! hold the capacity wetness at default_moss_wetness and the film wetness at
+  ! default_moss_film_wetness. For vascular PFTs the wetness is ignored and
   ! the sixth sweep is flat. Pass 'moss' as the PFT argument to pick the first
   ! non-vascular PFT in the parameter file
   !
@@ -112,9 +113,14 @@ program FatesLeafLevelPhoto
   real(r8), parameter :: soilfrac_inc = 0.02_r8 ! [0-1]
   real(r8), parameter :: mossfilm_inc = 0.02_r8  ! [0-1]
 
-  ! moss wetness held fixed in every sweep, except the film wetness in the film sweep [0-1]
+  ! moss capacity wetness (fwet_moss_liq) held fixed in every sweep [0-1]
   ! (the CTSM default fates_moss_vcmax_fwet_thresh: full capacity)
   real(r8), parameter :: default_moss_wetness = 0.6_r8
+
+  ! moss film wetness (fwet_moss_canopy_tot) held fixed in every sweep but the film
+  ! sweep [0-1]. A summer-like moss canopy wetness from a boreal point run: on the steep
+  ! part of the film response, not at the film floor
+  real(r8), parameter :: default_moss_film_wetness = 0.25_r8
 
   ! host moss settings, HLM-namelist-controlled in production. CTSM defaults,
   ! except moss_co2_film_min, which is this project's user_nl_clm value
@@ -254,7 +260,7 @@ program FatesLeafLevelPhoto
       default_nscaler, default_rdark_scaler, env%dayl_factor, env%btran,  &
       vcmax25top, jmax25top, kp25top, lnc_top, agross_bypar(i),           &
       anet_bypar(i), gs_bypar(i), ci_bypar(i),           &
-      moss_fwet_liq=default_moss_wetness, moss_fwet_film=default_moss_wetness)
+      moss_fwet_liq=default_moss_wetness, moss_fwet_film=default_moss_film_wetness)
   end do
   
   ! ---------------------------------------------------------------------
@@ -267,7 +273,7 @@ program FatesLeafLevelPhoto
       default_nscaler, default_rdark_scaler, env%dayl_factor, env%btran, &
       vcmax25top, jmax25top, kp25top, lnc_top, agross_byco2(i),          &
       anet_byco2(i), gs_byco2(i), ci_byco2(i),           &
-      moss_fwet_liq=default_moss_wetness, moss_fwet_film=default_moss_wetness)
+      moss_fwet_liq=default_moss_wetness, moss_fwet_film=default_moss_film_wetness)
   end do
   
   ! ---------------------------------------------------------------------
@@ -282,7 +288,7 @@ program FatesLeafLevelPhoto
       default_nscaler, default_rdark_scaler, env%dayl_factor, env%btran, &
       vcmax25top, jmax25top, kp25top, lnc_top, agross_byvpd(i),          &
       anet_byvpd(i), gs_byvpd(i), ci_byvpd(i),           &
-      moss_fwet_liq=default_moss_wetness, moss_fwet_film=default_moss_wetness)
+      moss_fwet_liq=default_moss_wetness, moss_fwet_film=default_moss_film_wetness)
   end do
   
   ! ---------------------------------------------------------------------
@@ -299,7 +305,7 @@ program FatesLeafLevelPhoto
       default_nscaler, default_rdark_scaler, env%dayl_factor, env%btran,   &
       vcmax25top, jmax25top, kp25top, lnc_top, agross_bytemp(i),           &
       anet_bytemp(i), gs_bytemp(i), ci_bytemp(i),           &
-      moss_fwet_liq=default_moss_wetness, moss_fwet_film=default_moss_wetness)
+      moss_fwet_liq=default_moss_wetness, moss_fwet_film=default_moss_film_wetness)
   end do
   
   ! ---------------------------------------------------------------------
@@ -315,7 +321,7 @@ program FatesLeafLevelPhoto
       default_nscaler, default_rdark_scaler, env%dayl_factor,        &
       btran_bysoilfrac(i), vcmax25top, jmax25top, kp25top, lnc_top,  &
       agross_bysoilfrac(i), anet_bysoilfrac(i), gs_bysoilfrac(i), ci_bysoilfrac(i),           &
-      moss_fwet_liq=default_moss_wetness, moss_fwet_film=default_moss_wetness)
+      moss_fwet_liq=default_moss_wetness, moss_fwet_film=default_moss_film_wetness)
   end do
   
   ! ---------------------------------------------------------------------
