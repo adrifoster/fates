@@ -124,7 +124,7 @@ class LeafLevelPhotoMoss(LeafLevelPhoto, FunctionalTest):
     name = "leaf_level_photo_moss"
 
     _SWEEPS = LeafLevelPhoto._SWEEPS + [
-        ("mosswet", "Moss wetness (fraction)", "moss wetness"),
+        ("mossfilm", "Moss film wetness (fraction)", "moss film wetness"),
     ]
 
     _TITLE_PREFIX = "Moss photosynthesis"
@@ -133,7 +133,7 @@ class LeafLevelPhotoMoss(LeafLevelPhoto, FunctionalTest):
     _GS_LABEL = "Conductance, no stomata\n($\\mu$mol H$_2$O m$^{-2}$ s$^{-1}$)"
 
     def plot_output(self, run_dir: str, save_figs: bool, plot_dir: str):
-        """Plots every sweep, plus the two moss wetness factors
+        """Plots every sweep, plus the moss CO2 water-film factor
 
         Args:
             run_dir (str): run directory
@@ -146,35 +146,32 @@ class LeafLevelPhotoMoss(LeafLevelPhoto, FunctionalTest):
 
     @classmethod
     def plot_moss_factors(cls, data: xr.Dataset, save_fig: bool, plot_dir: str = None):
-        """Plots the moss capacity/respiration wetness scaler and the CO2
-        water-film factor against moss wetness, with gross photosynthesis, to
-        show the two opposing wetness effects behind the wetness sweep
+        """Plots the moss CO2 water-film factor against moss film wetness,
+        with gross photosynthesis (capacity wetness held at the default)
 
         Args:
             data (xarray Dataset): the leaf-level photosynthesis dataset
             save_fig (bool): whether or not to write out the figure
             plot_dir (str): if saving figure, where to write to
         """
-        x = data["mosswet"].values
+        x = data["mossfilm"].values
         fig, axis = plt.subplots(figsize=(7, 4.5))
-        axis.plot(x, data["moss_scaler_bymosswet"].values, lw=1.2, color="tab:green",
-                  label="Capacity and respiration scaler")
-        axis.plot(x, data["moss_film_bymosswet"].values, lw=1.2, color="tab:purple",
+        axis.plot(x, data["moss_film_bymossfilm"].values, lw=1.2, color="tab:purple",
                   label="CO$_2$ water-film factor on boundary-layer conductance")
         axis.set_yscale("log")
         axis.set_ylabel("Factor (-)", fontsize=10)
-        axis.set_xlabel("Moss wetness (fraction)", fontsize=10)
+        axis.set_xlabel("Moss film wetness (fraction)", fontsize=10)
         cls._style_axis(axis)
 
         twin = axis.twinx()
-        twin.plot(x, data["agross_bymosswet"].values, lw=1.2, color="k", ls="--",
+        twin.plot(x, data["agross_bymossfilm"].values, lw=1.2, color="k", ls="--",
                   label="Gross photosynthesis")
         twin.set_ylabel("Gross photosynthesis\n($\\mu$molC m$^{-2}$ s$^{-1}$)", fontsize=10)
         twin.spines["top"].set_visible(False)
 
         lines = axis.get_lines() + twin.get_lines()
         axis.legend(lines, [line.get_label() for line in lines], fontsize=8, loc="lower left")
-        fig.suptitle("Moss wetness factors", fontsize=12)
+        fig.suptitle("Moss CO$_2$ water-film factor", fontsize=12)
 
         if save_fig:
             fig.savefig(os.path.join(plot_dir, "leaf_level_photo_moss_factors.png"))

@@ -20,10 +20,12 @@ program FatesLeafLevelPhoto
   !
   ! A non-vascular (moss) PFT takes production's moss pathway. Its photosynthesis
   ! also depends on two patch wetness proxies (fwet_moss_liq, which limits capacity
-  ! and respiration, and fwet_moss_canopy_tot, which sets the CO2 water film). A
-  ! sixth sweep varies one moss wetness in [0, 1], used for both proxies; the other
-  ! sweeps hold it at default_moss_wetness. For vascular PFTs the wetness is ignored
-  ! and the sixth sweep is flat. Pass 'moss' as the PFT argument to pick the first
+  ! and respiration, and fwet_moss_canopy_tot, which sets the CO2 water film). In the
+  ! host the two differ: the first is the wetter of the top soil layer and the moss
+  ! canopy, the second is the moss canopy alone. A sixth sweep varies the film wetness
+  ! in [0, 1] with the capacity wetness held at default_moss_wetness; the other sweeps
+  ! hold both at default_moss_wetness. For vascular PFTs the wetness is ignored and
+  ! the sixth sweep is flat. Pass 'moss' as the PFT argument to pick the first
   ! non-vascular PFT in the parameter file
   !
 
@@ -67,9 +69,8 @@ program FatesLeafLevelPhoto
   real(r8),         allocatable :: vpd_vals(:)          ! swept leaf-to-air VPD values [Pa]
   real(r8),         allocatable :: temp_vals(:)         ! swept leaf temperature values [K]
   real(r8),         allocatable :: soilfrac_vals(:)     ! swept soil water content, fraction of saturation [0-1]
-  real(r8),         allocatable :: mosswet_vals(:)      ! swept moss wetness, used for both moss wetness proxies [0-1]
-  real(r8),         allocatable :: moss_scaler_bymosswet(:) ! moss capacity/respiration wetness scaler at each swept wetness [0-1]
-  real(r8),         allocatable :: moss_film_bymosswet(:)   ! moss CO2 water-film factor on gb at each swept wetness [0-1]
+  real(r8),         allocatable :: mossfilm_vals(:)      ! swept moss film wetness (fwet_moss_canopy_tot) [0-1]
+  real(r8),         allocatable :: moss_film_bymossfilm(:)   ! moss CO2 water-film factor on gb at each swept wetness [0-1]
   type(fates_patch_type)        :: moss_patch           ! carries a swept wetness to production's moss patch methods
   real(r8),         allocatable :: veg_esat_bytemp(:)   ! saturation vapor pressure at each swept leaf temperature [Pa]
   real(r8),         allocatable :: can_vpress_bytemp(:) ! canopy air vapor pressure at each swept leaf temperature, fixed default VPD [Pa]
@@ -89,7 +90,7 @@ program FatesLeafLevelPhoto
   integer                       :: n_vpd                ! VPD sweep array size 
   integer                       :: n_temp               ! temperature sweep array size 
   integer                       :: n_soilfrac           ! soilfrac sweep array size
-  integer                       :: n_mosswet            ! moss wetness sweep array size
+  integer                       :: n_mossfilm            ! moss film wetness sweep array size
   integer                       :: i                    ! looping index
   
   ! sweep output, each dimensioned (n_sweep_points)
@@ -98,7 +99,7 @@ program FatesLeafLevelPhoto
   real(r8), allocatable :: anet_byvpd(:), agross_byvpd(:), gs_byvpd(:), ci_byvpd(:)
   real(r8), allocatable :: anet_bytemp(:), agross_bytemp(:), gs_bytemp(:), ci_bytemp(:)
   real(r8), allocatable :: anet_bysoilfrac(:), agross_bysoilfrac(:), gs_bysoilfrac(:), ci_bysoilfrac(:)
-  real(r8), allocatable :: anet_bymosswet(:), agross_bymosswet(:), gs_bymosswet(:), ci_bymosswet(:)
+  real(r8), allocatable :: anet_bymossfilm(:), agross_bymossfilm(:), gs_bymossfilm(:), ci_bymossfilm(:)
   
   ! CONSTANTS:
   integer, parameter :: default_pft = 1 ! default PFT index to evaluate (1-based)
@@ -109,9 +110,9 @@ program FatesLeafLevelPhoto
   real(r8), parameter :: min_vpd  = 500.0_r8,  max_vpd  = 2500.0_r8,  vpd_inc  = 20.0_r8  ! [Pa] (0.5-2.5 kPa)
   real(r8), parameter :: min_co2  = 50.0_r8,  max_co2  = 1500.0_r8,  co2_inc  = 5.0_r8   ! [umol/mol]
   real(r8), parameter :: soilfrac_inc = 0.02_r8 ! [0-1]
-  real(r8), parameter :: mosswet_inc = 0.02_r8  ! [0-1]
+  real(r8), parameter :: mossfilm_inc = 0.02_r8  ! [0-1]
 
-  ! moss wetness held fixed in every sweep but the moss wetness sweep [0-1]
+  ! moss wetness held fixed in every sweep, except the film wetness in the film sweep [0-1]
   ! (the CTSM default fates_moss_vcmax_fwet_thresh: full capacity)
   real(r8), parameter :: default_moss_wetness = 0.6_r8
 
@@ -202,14 +203,14 @@ program FatesLeafLevelPhoto
   n_vpd  = int((max_vpd - min_vpd)/vpd_inc) + 1
   n_temp = int((max_temp - min_temp)/temp_inc) + 1
   n_soilfrac = int((1.0_r8 - 0.0_r8)/soilfrac_inc) + 1
-  n_mosswet = int((1.0_r8 - 0.0_r8)/mosswet_inc) + 1
+  n_mossfilm = int((1.0_r8 - 0.0_r8)/mossfilm_inc) + 1
   
   allocate(par_vals(n_par))
   allocate(co2_vals(n_co2))
   allocate(vpd_vals(n_vpd))
   allocate(temp_vals(n_temp))
   allocate(soilfrac_vals(n_soilfrac))
-  allocate(mosswet_vals(n_mosswet))
+  allocate(mossfilm_vals(n_mossfilm))
   
   do i = 1, n_par
     par_vals(i) = min_par + par_inc*real(i-1, r8)
@@ -227,8 +228,8 @@ program FatesLeafLevelPhoto
   do i = 1, n_soilfrac
     soilfrac_vals(i) = 0.0_r8 + soilfrac_inc*real(i-1, r8)
   end do
-  do i = 1, n_mosswet
-    mosswet_vals(i) = 0.0_r8 + mosswet_inc*real(i-1, r8)
+  do i = 1, n_mossfilm
+    mossfilm_vals(i) = 0.0_r8 + mossfilm_inc*real(i-1, r8)
   end do
   
   allocate(veg_esat_bytemp(n_temp), can_vpress_bytemp(n_temp))
@@ -240,8 +241,8 @@ program FatesLeafLevelPhoto
   allocate(anet_byvpd(n_vpd), agross_byvpd(n_vpd), gs_byvpd(n_vpd), ci_byvpd(n_vpd))
   allocate(anet_bytemp(n_temp), agross_bytemp(n_temp), gs_bytemp(n_temp), ci_bytemp(n_temp))
   allocate(anet_bysoilfrac(n_soilfrac), agross_bysoilfrac(n_soilfrac), gs_bysoilfrac(n_soilfrac), ci_bysoilfrac(n_soilfrac))
-  allocate(anet_bymosswet(n_mosswet), agross_bymosswet(n_mosswet), gs_bymosswet(n_mosswet), ci_bymosswet(n_mosswet))
-  allocate(moss_scaler_bymosswet(n_mosswet), moss_film_bymosswet(n_mosswet))
+  allocate(anet_bymossfilm(n_mossfilm), agross_bymossfilm(n_mossfilm), gs_bymossfilm(n_mossfilm), ci_bymossfilm(n_mossfilm))
+  allocate(moss_film_bymossfilm(n_mossfilm))
   
   ! ---------------------------------------------------------------------
   ! PAR sweep
@@ -318,21 +319,19 @@ program FatesLeafLevelPhoto
   end do
   
   ! ---------------------------------------------------------------------
-  ! moss wetness sweep - one wetness used for both moss proxies; the
-  ! capacity scaler and CO2 film factor it implies are saved alongside
+  ! moss film wetness sweep - film wetness varies, capacity wetness held at
+  ! default_moss_wetness; the CO2 film factor it implies is saved alongside
   ! ---------------------------------------------------------------------
-  do i = 1, n_mosswet
-    moss_patch%fwet_moss_liq = mosswet_vals(i)
-    moss_patch%fwet_moss_canopy_tot = mosswet_vals(i)
-    moss_scaler_bymosswet(i) = moss_patch%MossWetnessScaler()
-    moss_film_bymosswet(i) = MossCO2FilmFactor(moss_patch%MossFilmWetness())
+  do i = 1, n_mossfilm
+    moss_patch%fwet_moss_canopy_tot = mossfilm_vals(i)
+    moss_film_bymossfilm(i) = MossCO2FilmFactor(moss_patch%MossFilmWetness())
     call EvaluateLeafPhotosynthesis(target_pft, env%par, env%tempk,      &
       env%tempk, env%tempk, env%can_press, env%can_co2_ppress,           &
       env%can_o2_ppress, env%veg_esat, env%can_vpress, env%gb,           &
       default_nscaler, default_rdark_scaler, env%dayl_factor, env%btran, &
-      vcmax25top, jmax25top, kp25top, lnc_top, agross_bymosswet(i),      &
-      anet_bymosswet(i), gs_bymosswet(i), ci_bymosswet(i),               &
-      moss_fwet_liq=mosswet_vals(i), moss_fwet_film=mosswet_vals(i))
+      vcmax25top, jmax25top, kp25top, lnc_top, agross_bymossfilm(i),      &
+      anet_bymossfilm(i), gs_bymossfilm(i), ci_bymossfilm(i),               &
+      moss_fwet_liq=default_moss_wetness, moss_fwet_film=mossfilm_vals(i))
   end do
 
   ! --------------------------------------------------------------------------------------
@@ -365,14 +364,14 @@ contains
     integer              :: agrossbyvpdID, anetbyvpdID, gsbyvpdID, cibyvpdID
     integer              :: agrossbytempID, anetbytempID, gsbytempID, cibytempID
     integer              :: agrossbysoilfracID, anetbysoilfracID, gsbysoilfracID, cibysoilfracID
-    integer              :: mosswetID, mossscalerID, mossfilmID
-    integer              :: agrossbymosswetID, anetbymosswetID, gsbymosswetID, cibymosswetID
+    integer              :: mossfilmID, mossfilmfactorID
+    integer              :: agrossbymossfilmID, anetbymossfilmID, gsbymossfilmID, cibymossfilmID
 
-    dim_names = [character(len=20) :: 'par', 'co2', 'vpd', 'temp', 'soilfrac', 'mosswet']
+    dim_names = [character(len=20) :: 'par', 'co2', 'vpd', 'temp', 'soilfrac', 'mossfilm']
 
     call OpenNCFile(trim(out_file), ncid, 'readwrite')
 
-    call RegisterNCDims(ncid, dim_names, (/n_par, n_co2, n_vpd, n_temp, n_soilfrac, n_mosswet/), 6, dimIDs)
+    call RegisterNCDims(ncid, dim_names, (/n_par, n_co2, n_vpd, n_temp, n_soilfrac, n_mossfilm/), 6, dimIDs)
 
     call RegisterVarAtts(ncid, dim_names(1), dimIDs(1:1), type_double, 'umol m-2 s-1',  &
       'swept incident PAR', parID)
@@ -456,24 +455,21 @@ contains
       coordinates='soilfrac')
 
     call RegisterVarAtts(ncid, dim_names(6), dimIDs(6:6), type_double, '-',             &
-      'swept moss wetness (both moss wetness proxies)', mosswetID)
-    call RegisterVarAtts(ncid, 'moss_scaler_bymosswet', dimIDs(6:6), type_double, '-',  &
-      'moss capacity and respiration wetness scaler at each swept moss wetness',        &
-      mossscalerID)
-    call RegisterVarAtts(ncid, 'moss_film_bymosswet', dimIDs(6:6), type_double, '-',    &
-      'moss CO2 water-film factor on boundary-layer conductance at each swept moss wetness', &
-      mossfilmID)
-    call RegisterVarAtts(ncid, 'agross_bymosswet', (/dimIDs(6)/), type_double,          &
-      'umolC m-2 s-1', 'gross photosynthesis vs. moss wetness', agrossbymosswetID,      &
-      coordinates='mosswet')
-    call RegisterVarAtts(ncid, 'anet_bymosswet', (/dimIDs(6)/), type_double,            &
-      'umolC m-2 s-1', 'net photosynthesis vs. moss wetness', anetbymosswetID,          &
-      coordinates='mosswet')
-    call RegisterVarAtts(ncid, 'gs_bymosswet', (/dimIDs(6)/), type_double,              &
-      'umol H2O m-2 s-1', 'conductance vs. moss wetness', gsbymosswetID,                &
-      coordinates='mosswet')
-    call RegisterVarAtts(ncid, 'ci_bymosswet', (/dimIDs(6)/), type_double, 'Pa',        &
-      'intracellular CO2 vs. moss wetness', cibymosswetID, coordinates='mosswet')
+      'swept moss film wetness (capacity wetness held at the default)', mossfilmID)
+    call RegisterVarAtts(ncid, 'moss_film_bymossfilm', dimIDs(6:6), type_double, '-',    &
+      'moss CO2 water-film factor on boundary-layer conductance at each swept film wetness', &
+      mossfilmfactorID)
+    call RegisterVarAtts(ncid, 'agross_bymossfilm', (/dimIDs(6)/), type_double,          &
+      'umolC m-2 s-1', 'gross photosynthesis vs. moss film wetness', agrossbymossfilmID,      &
+      coordinates='mossfilm')
+    call RegisterVarAtts(ncid, 'anet_bymossfilm', (/dimIDs(6)/), type_double,            &
+      'umolC m-2 s-1', 'net photosynthesis vs. moss film wetness', anetbymossfilmID,          &
+      coordinates='mossfilm')
+    call RegisterVarAtts(ncid, 'gs_bymossfilm', (/dimIDs(6)/), type_double,              &
+      'umol H2O m-2 s-1', 'conductance vs. moss film wetness', gsbymossfilmID,                &
+      coordinates='mossfilm')
+    call RegisterVarAtts(ncid, 'ci_bymossfilm', (/dimIDs(6)/), type_double, 'Pa',        &
+      'intracellular CO2 vs. moss film wetness', cibymossfilmID, coordinates='mossfilm')
 
     call EndNCDef(ncid)
 
@@ -513,13 +509,12 @@ contains
     call WriteVar(ncid, gsbysoilfracID, gs_bysoilfrac(:))
     call WriteVar(ncid, cibysoilfracID, ci_bysoilfrac(:))
 
-    call WriteVar(ncid, mosswetID, mosswet_vals(:))
-    call WriteVar(ncid, mossscalerID, moss_scaler_bymosswet(:))
-    call WriteVar(ncid, mossfilmID, moss_film_bymosswet(:))
-    call WriteVar(ncid, agrossbymosswetID, agross_bymosswet(:))
-    call WriteVar(ncid, anetbymosswetID, anet_bymosswet(:))
-    call WriteVar(ncid, gsbymosswetID, gs_bymosswet(:))
-    call WriteVar(ncid, cibymosswetID, ci_bymosswet(:))
+    call WriteVar(ncid, mossfilmID, mossfilm_vals(:))
+    call WriteVar(ncid, mossfilmfactorID, moss_film_bymossfilm(:))
+    call WriteVar(ncid, agrossbymossfilmID, agross_bymossfilm(:))
+    call WriteVar(ncid, anetbymossfilmID, anet_bymossfilm(:))
+    call WriteVar(ncid, gsbymossfilmID, gs_bymossfilm(:))
+    call WriteVar(ncid, cibymossfilmID, ci_bymossfilm(:))
 
     call CloseNCFile(ncid)
 
