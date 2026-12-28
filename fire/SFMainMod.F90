@@ -357,7 +357,12 @@ contains
            ccohort_hydr => currentCohort%co_hydr
            water_mass = ccohort_hydr%th_ag(n_hypool_leaf) * ccohort_hydr%v_ag(n_hypool_leaf) * &
                         denh2o * currentCohort%n
-           currentCohort%lfmc = water_mass / leaf_c * 100.0_r8 ! leaf water content in percent
+           if (leaf_c > nearzero) then
+             currentCohort%lfmc = water_mass / leaf_c * 100.0_r8 ! leaf water content in percent
+           else
+             ! no leaves (e.g. leaf-off deciduous): use the minimum live fuel moisture
+             currentCohort%lfmc = SF_val_crownfire_min_lfmc
+           end if
         else
           currentCohort%lfmc = LiveFuelMoistureContent(currentCohort%treelai, &
                    mean_10day_smp(currentCohort%pft), &
@@ -911,6 +916,9 @@ contains
     active_crownfire = 0
     passive_crownfire = 0
     crown_frac_burnt = 0.0_r8
+
+    ! no crown fire without canopy fuel (e.g. patches with no woody cohorts)
+    if (fuel%canopy_bulk_density <= nearzero .or. fuel%canopy_fuel_load <= nearzero) return
 
     ! calculate passive crown fire intensity, the minimum surface FI to initiate a crown fire
     FI_init = PassiveCrownFireIntensity(fuel%canopy_base_height, &

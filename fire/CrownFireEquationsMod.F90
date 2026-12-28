@@ -110,7 +110,8 @@ module CrownFireEquationsMod
     if(i_r <= nearzero .or. xi <= nearzero .or. canopy_bulk_density <= nearzero) then
       CI_temp = 0.0_r8
     else
-      CI_temp = (3.0_r8/canopy_bulk_density*heat_sink) / (3.34_r8*i_r*xi) - 1.0_r8
+      ! negative means the no-wind spread rate already sustains an active crown fire
+      CI_temp = max(0.0_r8, (3.0_r8/canopy_bulk_density*heat_sink) / (3.34_r8*i_r*xi) - 1.0_r8)
     end if
     b = 0.15988_r8*(SAV**0.54_r8)
     c = 7.47_r8*(exp(-0.8711_r8*(SAV**0.55_r8)))
