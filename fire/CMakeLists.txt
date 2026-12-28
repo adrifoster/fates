@@ -6,6 +6,8 @@ list(APPEND fates_sources
   FatesFuelMod.F90
   FatesFuelClassesMod.F90
   SFEquationsMod.F90
+  SFMainMod.F90
+  FatesRxFireMod.F90
   )
 
 sourcelist_to_parent(fates_sources)

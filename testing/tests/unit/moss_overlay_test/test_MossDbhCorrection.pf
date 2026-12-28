@@ -1,0 +1,576 @@
+module test_MossDbhCorrection
+  !
+  ! DESCRIPTION:
+  !   Tests EDCohortDynamicsMod::EvaluateAndCorrectDBH, which runs once a day between
+  !   leaf turnover and allocation and brings a cohort's dbh and height into line with
+  !   its biomass. Moss dbh is mat height in centimeters and moss leaf carbon is
+  !   proportional to it (leaf = dbh*d2bl1/c2b), so for a non-vascular (moss) cohort the
+  !   routine must set dbh from leaf whenever the two disagree by more than
+  !   calloc_abs_error, downward as well as upward, and land exactly on that identity.
+  !   Within calloc_abs_error it must leave the cohort alone, and a vascular non-woody
+  !   (grass) cohort must keep the one-way rule, in which dbh only ever moves up.
+  !
+  !   One further test runs a whole day of turnover, the dbh correction and allocation on
+  !   a moss cohort, and checks that the day's carbon is split between leaf and
+  !   reproduction in the moss proportions, with leaf measured from where turnover left
+  !   it.
+  !
+  !   The moss column runs on the parameter file's own values; each moss test first
+  !   checks that the file gives moss the linear leaf allometry and the height
+  !   allometry the expected values rely on.
+  !
+  use FatesConstantsMod,      only : r8 => fates_r8
+  use FatesConstantsMod,      only : ifalse, itrue
+  use FatesConstantsMod,      only : leaves_on
+  use FatesConstantsMod,      only : calloc_abs_error
+  use FatesCohortMod,         only : fates_cohort_type
+  use FatesFactoryMod,        only : CohortFactory
+  use FatesAllometryMod,      only : bleaf
+  use FatesAllometryMod,      only : h_allom
+  use EDCohortDynamicsMod,    only : EvaluateAndCorrectDBH
+  use PRTLossFluxesMod,       only : PRTMaintTurnover
+  use FatesInterfaceTypesMod, only : hlm_use_planthydro
+  use FatesInterfaceTypesMod, only : hlm_use_sp
+  use FatesInterfaceTypesMod, only : nleafage
+  use EDParamsMod,            only : nclmax
+  use PRTParametersMod,       only : prt_params
+  use PRTGenericMod,          only : SetState
+  use PRTGenericMod,          only : carbon12_element
+  use PRTGenericMod,          only : leaf_organ
+  use PRTGenericMod,          only : fnrt_organ
+  use PRTGenericMod,          only : sapw_organ
+  use PRTGenericMod,          only : store_organ
+  use PRTGenericMod,          only : struct_organ
+  use PRTGenericMod,          only : repro_organ
+  use MossOverlayFixtureMod,  only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossDbhCorrection
+     type(fates_cohort_type), pointer :: cohort => null() ! the cohort under test
+     integer :: moss_pft                                  ! index of the moss column
+     integer :: grass_pft                                 ! index of the grass column used for the mirror
+   contains
+     procedure :: setUp
+     procedure :: tearDown
+  end type TestMossDbhCorrection
+
+  ! Leaf allometry mode written over the grass column in setUp: the uncapped power law,
+  ! the only mode whose leaf target can be inverted for dbh. The file gives grass a mode
+  ! that cannot be inverted, so a downward step wrongly applied to grass would stop the
+  ! run rather than move dbh; at mode 2 it would move dbh and the grass mirror's
+  ! assertions would see it. It also means a step guarded on the leaf mode instead of on
+  ! the plant being non-vascular would show up in the mirror.
+  integer, parameter :: lmode_invertible = 2
+
+  ! Allometry the moss expected values rely on: leaf mode 2 with exponent 1, so leaf is
+  ! d2bl1/c2b per cm of dbh, and height mode 3 with exponent 1 and a coefficient of one
+  ! meter per hundred centimeters, so height in meters is dbh in centimeters over 100.
+  integer,  parameter :: lmode_moss = 2
+  real(r8), parameter :: d2bl2_moss = 1.0_r8
+  integer,  parameter :: hmode_moss = 3
+  real(r8), parameter :: d2h2_moss = 1.0_r8
+  real(r8), parameter :: m_per_cm = 0.01_r8
+
+  ! Crown damage class, canopy trim and leaf elongation factor of every cohort here:
+  ! undamaged, untrimmed and fully elongated, the state moss runs in. test_MossDbhFromLeaf
+  ! varies each of them for the leaf inverse itself.
+  integer,  parameter :: undamaged = 1
+  real(r8), parameter :: trim_full = 1.0_r8
+  real(r8), parameter :: elongf_full = 1.0_r8
+
+  ! dbh every dbh-correction test starts from [cm]; on the moss identity it holds
+  ! 7.5e-4 kgC of leaf at the parameter file's current d2bl1/c2b
+  real(r8), parameter :: dbh_start = 3.0_r8
+
+  ! Leaf as a fraction of the leaf target at dbh_start, below and above it. Different
+  ! distances from one, so the stepped-down and stepped-up dbh (2.1 and 3.9 cm) cannot
+  ! be mistaken for each other or for dbh_start.
+  real(r8), parameter :: leaf_fraction_below = 0.7_r8
+  real(r8), parameter :: leaf_fraction_above = 1.3_r8
+
+  ! Leaf offset from the target in the within-tolerance tests, as a fraction of
+  ! calloc_abs_error: inside the tolerance on either side, but far from zero, so a step
+  ! taken without the tolerance would move dbh.
+  real(r8), parameter :: tolerance_fraction = 0.5_r8
+
+  ! Moss dbh at the start of the full-day test [cm]; on the identity it holds 5e-4 kgC
+  ! of leaf at the parameter file's current d2bl1/c2b. Large enough that a day of leaf turnover, and so the error that refilling
+  ! it before the day's growth would make, is many times calloc_abs_error.
+  real(r8), parameter :: dbh_day = 2.0_r8
+
+  ! The full-day test's daily NPP, as a fraction of the starting leaf
+  real(r8), parameter :: npp_fraction = 0.1_r8
+
+  ! Smallest multiple of calloc_abs_error the full-day test accepts for the miss its
+  ! leaf and reproduction assertions exist to catch, fates_recruit_seed_alloc_mature
+  ! times the day's leaf turnover. Those assertions are checked to calloc_abs_error, so
+  ! a smaller miss would pass unseen; a margin of ten keeps the red from resting on a
+  ! miss that only just clears the tolerance.
+  real(r8), parameter :: min_miss_over_tolerance = 10.0_r8
+
+  ! Relative tolerance on dbh, height and their changes. Each is a few roundings of
+  ! numbers of order the dbh, so this is about four orders of magnitude above
+  ! double-precision machine epsilon (2.2e-16).
+  real(r8), parameter :: rel_tol = 1.0e-12_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossDbhCorrection), intent(inout) :: this
+
+    this%cohort => null()
+
+    call InitMossOverlayGlobals()
+
+    hlm_use_planthydro = ifalse
+    hlm_use_sp = ifalse
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+    this%grass_pft = findloc(prt_params%vascular(:) == itrue .and. prt_params%woody(:) == ifalse, .true., dim=1)
+
+    prt_params%allom_lmode(this%grass_pft) = lmode_invertible
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine tearDown(this)
+    class(TestMossDbhCorrection), intent(inout) :: this
+
+    if (associated(this%cohort)) then
+       call this%cohort%FreeMemory()
+       deallocate(this%cohort)
+    end if
+
+  end subroutine tearDown
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine AssertMossAllometry(pft, dbh_largest)
+    !
+    ! Asserts that the parameter file gives pft the leaf and height allometry the moss
+    ! expected values rely on (see lmode_moss and the values after it), and that
+    ! dbh_largest is below the dbh at which height stops growing.
+    !
+    integer,  intent(in) :: pft         ! PFT index
+    real(r8), intent(in) :: dbh_largest ! largest dbh the calling test reaches [cm]
+
+    @assertEqual(lmode_moss, prt_params%allom_lmode(pft), message="precondition: moss leaf allometry mode")
+    @assertEqual(d2bl2_moss, prt_params%allom_d2bl2(pft), message="precondition: moss leaf allometry exponent")
+    @assertEqual(hmode_moss, prt_params%allom_hmode(pft), message="precondition: moss height allometry mode")
+    @assertEqual(m_per_cm, prt_params%allom_d2h1(pft), message="precondition: moss height allometry coefficient")
+    @assertEqual(d2h2_moss, prt_params%allom_d2h2(pft), message="precondition: moss height allometry exponent")
+    @assertGreaterThan(prt_params%allom_dbh_maxheight(pft), dbh_largest, message="precondition: moss dbh below the height cap")
+
+  end subroutine AssertMossAllometry
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine MakeCohort(this, pft, dbh)
+    !
+    ! Builds a one-plant, undamaged, untrimmed cohort of pft at dbh with leaves on,
+    ! through the cohort factory.
+    !
+    class(TestMossDbhCorrection), intent(inout) :: this
+    integer,  intent(in) :: pft ! PFT index
+    real(r8), intent(in) :: dbh ! dbh [cm]
+
+    real(r8) :: can_lai(nclmax) ! canopy-layer LAI the factory needs [m2/m2]
+
+    can_lai(:) = 0.0_r8
+    allocate(this%cohort)
+    call CohortFactory(this%cohort, pft, can_lai, dbh=dbh, number=1.0_r8, &
+         crown_damage=undamaged, status=leaves_on, canopy_trim=trim_full)
+    this%cohort%dbh = dbh
+    this%cohort%crowndamage = undamaged
+    this%cohort%canopy_trim = trim_full
+    this%cohort%efleaf_coh = elongf_full
+    this%cohort%efstem_coh = elongf_full
+    this%cohort%status_coh = leaves_on
+
+  end subroutine MakeCohort
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine SetMossPools(this, leaf)
+    !
+    ! Sets the cohort's leaf, all in the first leaf age class, and every other pool to
+    ! zero, then zeroes the rates so that PARTEH's mass check counts from this state.
+    !
+    class(TestMossDbhCorrection), intent(inout) :: this
+    real(r8), intent(in) :: leaf ! leaf carbon [kgC]
+
+    integer :: iage ! leaf age class
+
+    call SetState(this%cohort%prt, leaf_organ, carbon12_element, leaf, 1)
+    do iage = 2, nleafage
+       call SetState(this%cohort%prt, leaf_organ, carbon12_element, 0.0_r8, iage)
+    end do
+    call SetState(this%cohort%prt, fnrt_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, sapw_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, store_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, struct_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, repro_organ, carbon12_element, 0.0_r8)
+    call this%cohort%prt%ZeroRates()
+
+  end subroutine SetMossPools
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine correctDbh_mossLeafBelowTarget_stepsDown(this)
+    ! EvaluateAndCorrectDBH must move a moss cohort's dbh and height down onto its leaf
+    ! when the leaf is below the target for its dbh, and report the changes.
+    !
+    ! Moss at dbh 3 cm with leaf at 70% of the target there. dbh must end at
+    ! leaf/(d2bl1/c2b), 2.1 cm; height at that dbh over 100, in meters; and delta_dbh
+    ! and delta_height must be the (negative) changes in each. Damage, trim and leaf
+    ! elongation are held at their identity on purpose: moss trim is always one, since
+    ! the trim limit of 1 keeps annual trimming from lowering it and moss recruits start
+    ! untrimmed, and test_MossDbhFromLeaf varies trim, elongation and damage for the leaf
+    ! inverse itself. The upward counterpart is
+    ! correctDbh_mossLeafAboveTarget_stepsUpExactly.
+    class(TestMossDbhCorrection), intent(inout) :: this
+
+    real(r8) :: leaf_per_dbh  ! moss leaf per cm of dbh, d2bl1/c2b [kgC/cm]
+    real(r8) :: leaf_target   ! leaf target at dbh_start [kgC]
+    real(r8) :: leaf          ! leaf the cohort carries [kgC]
+    real(r8) :: height_start  ! height before the call [m]
+    real(r8) :: delta_dbh     ! change in dbh the routine reports [cm]
+    real(r8) :: delta_height  ! change in height the routine reports [m]
+    real(r8) :: dbh_expected  ! dbh on the identity for leaf [cm]
+    real(r8) :: expected      ! expected value of the quantity asserted next
+
+    call AssertMossAllometry(this%moss_pft, dbh_start)
+    if (anyExceptions()) return
+    leaf_per_dbh = prt_params%allom_d2bl1(this%moss_pft)/prt_params%c2b(this%moss_pft)
+
+    call MakeCohort(this, this%moss_pft, dbh_start)
+    call bleaf(dbh_start, this%moss_pft, undamaged, trim_full, elongf_full, leaf_target)
+    leaf = leaf_fraction_below*leaf_target
+    call SetMossPools(this, leaf)
+    height_start = this%cohort%height
+
+    call EvaluateAndCorrectDBH(this%cohort, delta_dbh, delta_height)
+
+    dbh_expected = leaf/leaf_per_dbh
+    @assertEqual(dbh_expected, this%cohort%dbh, tolerance=rel_tol*dbh_expected, message="dbh against leaf/(d2bl1/c2b)")
+
+    expected = m_per_cm*dbh_expected
+    @assertEqual(expected, this%cohort%height, tolerance=rel_tol*expected, message="height against dbh/100")
+
+    expected = dbh_expected - dbh_start
+    @assertEqual(expected, delta_dbh, tolerance=rel_tol*dbh_start, message="delta_dbh")
+
+    expected = m_per_cm*dbh_expected - height_start
+    @assertEqual(expected, delta_height, tolerance=rel_tol*height_start, message="delta_height")
+
+  end subroutine correctDbh_mossLeafBelowTarget_stepsDown
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine correctDbh_mossLeafAboveTarget_stepsUpExactly(this)
+    ! EvaluateAndCorrectDBH must move a moss cohort's dbh and height up exactly onto its
+    ! leaf when the leaf is above the target for its dbh, not merely to within the
+    ! allocation tolerance.
+    !
+    ! Moss at dbh 3 cm with leaf at 130% of the target there. dbh must end at
+    ! leaf/(d2bl1/c2b), 3.9 cm, to a relative 1e-12; an iterative search that stops once
+    ! the leaf gap is below calloc_abs_error leaves dbh short by up to calloc_abs_error
+    ! over d2bl1/c2b, about 4e-6 cm at the parameter file's current values, far outside that. Height and the reported
+    ! changes are checked as in correctDbh_mossLeafBelowTarget_stepsDown, whose
+    ! description says why damage, trim and elongation are held at their identity.
+    class(TestMossDbhCorrection), intent(inout) :: this
+
+    real(r8) :: leaf_per_dbh  ! moss leaf per cm of dbh, d2bl1/c2b [kgC/cm]
+    real(r8) :: leaf_target   ! leaf target at dbh_start [kgC]
+    real(r8) :: leaf          ! leaf the cohort carries [kgC]
+    real(r8) :: height_start  ! height before the call [m]
+    real(r8) :: delta_dbh     ! change in dbh the routine reports [cm]
+    real(r8) :: delta_height  ! change in height the routine reports [m]
+    real(r8) :: dbh_expected  ! dbh on the identity for leaf [cm]
+    real(r8) :: expected      ! expected value of the quantity asserted next
+
+    call AssertMossAllometry(this%moss_pft, leaf_fraction_above*dbh_start)
+    if (anyExceptions()) return
+    leaf_per_dbh = prt_params%allom_d2bl1(this%moss_pft)/prt_params%c2b(this%moss_pft)
+
+    call MakeCohort(this, this%moss_pft, dbh_start)
+    call bleaf(dbh_start, this%moss_pft, undamaged, trim_full, elongf_full, leaf_target)
+    leaf = leaf_fraction_above*leaf_target
+    call SetMossPools(this, leaf)
+    height_start = this%cohort%height
+
+    call EvaluateAndCorrectDBH(this%cohort, delta_dbh, delta_height)
+
+    dbh_expected = leaf/leaf_per_dbh
+    @assertEqual(dbh_expected, this%cohort%dbh, tolerance=rel_tol*dbh_expected, message="dbh against leaf/(d2bl1/c2b)")
+
+    expected = m_per_cm*dbh_expected
+    @assertEqual(expected, this%cohort%height, tolerance=rel_tol*expected, message="height against dbh/100")
+
+    expected = dbh_expected - dbh_start
+    @assertEqual(expected, delta_dbh, tolerance=rel_tol*dbh_start, message="delta_dbh")
+
+    expected = m_per_cm*dbh_expected - height_start
+    @assertEqual(expected, delta_height, tolerance=rel_tol*height_start, message="delta_height")
+
+  end subroutine correctDbh_mossLeafAboveTarget_stepsUpExactly
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine correctDbh_mossLeafWithinToleranceAbove_unchanged(this)
+    ! EvaluateAndCorrectDBH must leave a moss cohort's dbh and height exactly alone when
+    ! its leaf is above the target for its dbh by less than calloc_abs_error.
+    !
+    ! Moss at dbh 3 cm with leaf at the target there plus half of calloc_abs_error. dbh
+    ! and height must come out exactly as they went in, and delta_dbh and delta_height
+    ! must be exactly zero. Stepping dbh onto this leaf would move it by about 2e-6 cm at the parameter file's current d2bl1/c2b.
+    ! The twin is correctDbh_mossLeafWithinToleranceBelow_unchanged: the same dbh and
+    ! the same distance from the target, on the other side of it.
+    class(TestMossDbhCorrection), intent(inout) :: this
+
+    real(r8) :: leaf_target   ! leaf target at dbh_start [kgC]
+    real(r8) :: height_start  ! height before the call [m]
+    real(r8) :: delta_dbh     ! change in dbh the routine reports [cm]
+    real(r8) :: delta_height  ! change in height the routine reports [m]
+
+    call AssertMossAllometry(this%moss_pft, dbh_start)
+    if (anyExceptions()) return
+
+    call MakeCohort(this, this%moss_pft, dbh_start)
+    call bleaf(dbh_start, this%moss_pft, undamaged, trim_full, elongf_full, leaf_target)
+    call SetMossPools(this, leaf_target + tolerance_fraction*calloc_abs_error)
+    height_start = this%cohort%height
+
+    call EvaluateAndCorrectDBH(this%cohort, delta_dbh, delta_height)
+
+    @assertEqual(dbh_start, this%cohort%dbh, message="dbh")
+    @assertEqual(height_start, this%cohort%height, message="height")
+    @assertEqual(0.0_r8, delta_dbh, message="delta_dbh")
+    @assertEqual(0.0_r8, delta_height, message="delta_height")
+
+  end subroutine correctDbh_mossLeafWithinToleranceAbove_unchanged
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine correctDbh_mossLeafWithinToleranceBelow_unchanged(this)
+    ! EvaluateAndCorrectDBH must leave a moss cohort's dbh and height exactly alone when
+    ! its leaf is below the target for its dbh by less than calloc_abs_error.
+    !
+    ! Moss at dbh 3 cm with leaf at the target there minus half of calloc_abs_error. dbh
+    ! and height must come out exactly as they went in, and delta_dbh and delta_height
+    ! must be exactly zero. Stepping dbh onto this leaf would move it by about 2e-6 cm at the parameter file's current d2bl1/c2b.
+    ! The twin is correctDbh_mossLeafWithinToleranceAbove_unchanged: the same dbh and
+    ! the same distance from the target, on the other side of it.
+    class(TestMossDbhCorrection), intent(inout) :: this
+
+    real(r8) :: leaf_target   ! leaf target at dbh_start [kgC]
+    real(r8) :: height_start  ! height before the call [m]
+    real(r8) :: delta_dbh     ! change in dbh the routine reports [cm]
+    real(r8) :: delta_height  ! change in height the routine reports [m]
+
+    call AssertMossAllometry(this%moss_pft, dbh_start)
+    if (anyExceptions()) return
+
+    call MakeCohort(this, this%moss_pft, dbh_start)
+    call bleaf(dbh_start, this%moss_pft, undamaged, trim_full, elongf_full, leaf_target)
+    call SetMossPools(this, leaf_target - tolerance_fraction*calloc_abs_error)
+    height_start = this%cohort%height
+
+    call EvaluateAndCorrectDBH(this%cohort, delta_dbh, delta_height)
+
+    @assertEqual(dbh_start, this%cohort%dbh, message="dbh")
+    @assertEqual(height_start, this%cohort%height, message="height")
+    @assertEqual(0.0_r8, delta_dbh, message="delta_dbh")
+    @assertEqual(0.0_r8, delta_height, message="delta_height")
+
+  end subroutine correctDbh_mossLeafWithinToleranceBelow_unchanged
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine correctDbh_grassLeafBelowTarget_unchanged(this)
+    ! EvaluateAndCorrectDBH must leave a grass cohort's dbh and height alone when its
+    ! leaf is below the target for its dbh: only non-vascular plants step down.
+    !
+    ! Grass at dbh 3 cm with leaf at 70% of the target there, the setup of
+    ! correctDbh_mossLeafBelowTarget_stepsDown on the grass column. The grass column's
+    ! leaf allometry is set to the invertible mode in setUp (see lmode_invertible), so
+    ! that being vascular is the only thing that can keep this cohort from stepping
+    ! down. dbh and height must come out exactly as they went in, and delta_dbh and
+    ! delta_height must be exactly zero. The upward twin is
+    ! correctDbh_grassLeafAboveTarget_stepsUp.
+    class(TestMossDbhCorrection), intent(inout) :: this
+
+    real(r8) :: leaf_target   ! leaf target at dbh_start [kgC]
+    real(r8) :: height_start  ! height before the call [m]
+    real(r8) :: delta_dbh     ! change in dbh the routine reports [cm]
+    real(r8) :: delta_height  ! change in height the routine reports [m]
+
+    @assertGreaterThan(prt_params%allom_dbh_maxheight(this%grass_pft), dbh_start, message="precondition: grass dbh below the height cap")
+
+    call MakeCohort(this, this%grass_pft, dbh_start)
+    call bleaf(dbh_start, this%grass_pft, undamaged, trim_full, elongf_full, leaf_target)
+    call SetState(this%cohort%prt, leaf_organ, carbon12_element, leaf_fraction_below*leaf_target)
+    call this%cohort%prt%ZeroRates()
+    height_start = this%cohort%height
+
+    call EvaluateAndCorrectDBH(this%cohort, delta_dbh, delta_height)
+
+    @assertEqual(dbh_start, this%cohort%dbh, message="dbh")
+    @assertEqual(height_start, this%cohort%height, message="height")
+    @assertEqual(0.0_r8, delta_dbh, message="delta_dbh")
+    @assertEqual(0.0_r8, delta_height, message="delta_height")
+
+  end subroutine correctDbh_grassLeafBelowTarget_unchanged
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine correctDbh_grassLeafAboveTarget_stepsUp(this)
+    ! EvaluateAndCorrectDBH must still move a grass cohort's dbh up, to within the
+    ! allocation tolerance of its leaf, when the leaf is above the target for its dbh.
+    !
+    ! Grass at dbh 3 cm with leaf at 130% of the target there; the grass column's leaf
+    ! allometry is the invertible mode set in setUp, with the file's grass exponent,
+    ! which is not one. Grass steps up by an iterative search that stops once the leaf
+    ! target is within calloc_abs_error of leaf, so dbh is not checked against an exact
+    ! value: it must have risen, the leaf target at the new dbh must be within
+    ! calloc_abs_error of leaf, height must be the height allometry's value at the new
+    ! dbh, and delta_dbh and delta_height must be the changes in each. The downward twin
+    ! is correctDbh_grassLeafBelowTarget_unchanged; the moss counterpart is
+    ! correctDbh_mossLeafAboveTarget_stepsUpExactly.
+    class(TestMossDbhCorrection), intent(inout) :: this
+
+    real(r8) :: leaf_target   ! leaf target at dbh_start [kgC]
+    real(r8) :: leaf          ! leaf the cohort carries [kgC]
+    real(r8) :: height_start  ! height before the call [m]
+    real(r8) :: delta_dbh     ! change in dbh the routine reports [cm]
+    real(r8) :: delta_height  ! change in height the routine reports [m]
+    real(r8) :: expected      ! expected value of the quantity asserted next
+
+    call MakeCohort(this, this%grass_pft, dbh_start)
+    call bleaf(dbh_start, this%grass_pft, undamaged, trim_full, elongf_full, leaf_target)
+    leaf = leaf_fraction_above*leaf_target
+    call SetState(this%cohort%prt, leaf_organ, carbon12_element, leaf)
+    call this%cohort%prt%ZeroRates()
+    height_start = this%cohort%height
+
+    call EvaluateAndCorrectDBH(this%cohort, delta_dbh, delta_height)
+
+    @assertGreaterThan(this%cohort%dbh, dbh_start, message="dbh rose")
+
+    call bleaf(this%cohort%dbh, this%grass_pft, undamaged, trim_full, elongf_full, expected)
+    @assertEqual(expected, leaf, tolerance=calloc_abs_error, message="leaf target at the new dbh against leaf")
+
+    call h_allom(this%cohort%dbh, this%grass_pft, expected)
+    @assertEqual(expected, this%cohort%height, message="height against the height allometry at the new dbh")
+
+    expected = this%cohort%dbh - dbh_start
+    @assertEqual(expected, delta_dbh, message="delta_dbh")
+
+    expected = this%cohort%height - height_start
+    @assertEqual(expected, delta_height, message="delta_height")
+
+  end subroutine correctDbh_grassLeafAboveTarget_stepsUp
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine fullDay_mossTurnoverThenGrowth_splitHolds(this)
+    ! Over a day of turnover, dbh correction and allocation, a moss cohort with a
+    ! positive NPP must split the whole NPP between leaf and reproduction in the moss
+    ! proportions, measured from the leaf turnover left, and end the day on the
+    ! leaf-dbh identity.
+    !
+    ! Moss at dbh 2 cm on the identity (leaf 5e-4 kgC at the parameter file's current d2bl1/c2b), every other pool zero, and an
+    ! NPP of a tenth of the leaf. The day runs as the model runs it: PRTMaintTurnover
+    ! (the moss leaf longevity removes a day's leaf), EvaluateAndCorrectDBH, then the
+    ! three phases of DailyPRT. Leaf must end at its value after turnover plus
+    ! (1 - fates_recruit_seed_alloc_mature) of the NPP, and reproduction at its start
+    ! plus fates_recruit_seed_alloc_mature of the NPP, each to calloc_abs_error; dbh
+    ! must end at leaf/(d2bl1/c2b); and PARTEH's mass check must pass. If dbh stayed put
+    ! after turnover, the leaf it lost would be refilled from the NPP before the day's
+    ! growth was split, so leaf would end high and reproduction low, each by
+    ! fates_recruit_seed_alloc_mature of the day's turnover, about 45 times
+    ! calloc_abs_error at this size and the parameter file's current values.
+    !
+    ! The preconditions check what the expected split relies on: moss gets no
+    ! turnover-replacement priority, no reproduction below maturity, which this cohort is
+    ! above, and no target in any pool but leaf; and turnover does remove leaf. The
+    ! last precondition checks that the miss described above is more than
+    ! min_miss_over_tolerance times calloc_abs_error, so that a change to the moss leaf
+    ! longevity, d2bl1/c2b, or fates_recruit_seed_alloc_mature cannot leave the leaf and
+    ! reproduction assertions blind to it.
+    class(TestMossDbhCorrection), intent(inout) :: this
+
+    real(r8) :: leaf_per_dbh     ! moss leaf per cm of dbh, d2bl1/c2b [kgC/cm]
+    real(r8) :: leaf_start       ! leaf at the start of the day [kgC]
+    real(r8) :: npp              ! the day's NPP [kgC]
+    real(r8) :: non_leaf_target  ! sum of the non-leaf pools the factory sized [kgC]
+    real(r8) :: leaf_turned      ! leaf after turnover [kgC]
+    real(r8) :: repro_start      ! reproduction after turnover [kgC]
+    real(r8) :: repro_fraction   ! moss share of growth carbon sent to reproduction [kgC/kgC]
+    real(r8) :: miss             ! leaf and reproduction error if the day's turnover were refilled before the split [kgC]
+    real(r8) :: leaf_end         ! leaf at the end of the day [kgC]
+    real(r8) :: repro_end        ! reproduction at the end of the day [kgC]
+    real(r8) :: delta_dbh        ! change in dbh EvaluateAndCorrectDBH reports [cm]
+    real(r8) :: delta_height     ! change in height EvaluateAndCorrectDBH reports [m]
+    real(r8) :: expected         ! expected value of the quantity asserted next
+
+    call AssertMossAllometry(this%moss_pft, dbh_day)
+    if (anyExceptions()) return
+    @assertEqual(0.0_r8, prt_params%leaf_stor_priority(this%moss_pft), message="precondition: moss turnover-replacement priority")
+    @assertEqual(0.0_r8, prt_params%seed_alloc(this%moss_pft), message="precondition: moss reproduction below maturity")
+    @assertGreaterThan(dbh_day, prt_params%dbh_repro_threshold(this%moss_pft), message="precondition: moss cohort is mature")
+    leaf_per_dbh = prt_params%allom_d2bl1(this%moss_pft)/prt_params%c2b(this%moss_pft)
+    repro_fraction = prt_params%seed_alloc_mature(this%moss_pft)
+
+    call MakeCohort(this, this%moss_pft, dbh_day)
+    non_leaf_target = this%cohort%prt%GetState(fnrt_organ, carbon12_element) &
+         + this%cohort%prt%GetState(sapw_organ, carbon12_element) &
+         + this%cohort%prt%GetState(store_organ, carbon12_element) &
+         + this%cohort%prt%GetState(struct_organ, carbon12_element)
+    @assertEqual(0.0_r8, non_leaf_target, message="precondition: moss has no target in any pool but leaf")
+
+    leaf_start = leaf_per_dbh*dbh_day
+    npp = npp_fraction*leaf_start
+    call SetMossPools(this, leaf_start)
+    this%cohort%npp_acc = npp
+
+    call PRTMaintTurnover(this%cohort%prt, this%moss_pft, this%cohort%canopy_layer, .false.)
+    leaf_turned = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    repro_start = this%cohort%prt%GetState(repro_organ, carbon12_element)
+    @assertLessThan(leaf_turned, leaf_start, message="precondition: turnover removes moss leaf")
+    miss = repro_fraction*(leaf_start - leaf_turned)
+    @assertGreaterThan(miss, min_miss_over_tolerance*calloc_abs_error, message="precondition: a refilled day's turnover would miss by well over calloc_abs_error")
+
+    call EvaluateAndCorrectDBH(this%cohort, delta_dbh, delta_height)
+    call this%cohort%prt%DailyPRT(phase=1)
+    call this%cohort%prt%DailyPRT(phase=2)
+    call this%cohort%prt%DailyPRT(phase=3)
+
+    leaf_end = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    repro_end = this%cohort%prt%GetState(repro_organ, carbon12_element)
+
+    expected = leaf_turned + (1.0_r8 - repro_fraction)*npp
+    @assertEqual(expected, leaf_end, tolerance=calloc_abs_error, message="leaf: after-turnover leaf plus its share of NPP")
+
+    expected = repro_start + repro_fraction*npp
+    @assertEqual(expected, repro_end, tolerance=calloc_abs_error, message="reproduction: its share of NPP")
+
+    expected = leaf_end/leaf_per_dbh
+    @assertEqual(expected, this%cohort%dbh, tolerance=rel_tol*expected, message="end-of-day dbh against leaf/(d2bl1/c2b)")
+
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine fullDay_mossTurnoverThenGrowth_splitHolds
+
+end module test_MossDbhCorrection

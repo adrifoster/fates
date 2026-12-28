@@ -993,6 +993,8 @@ contains
     use FatesInterfaceTypesMod, only : hlm_use_inventory_init
     use FatesInterfaceTypesMod, only : hlm_use_nocomp
     use FatesInterfaceTypesMod, only : hlm_use_dbh_init
+    use FatesInterfaceTypesMod, only : hlm_use_moss
+    use FatesInterfaceTypesMod, only : hlm_use_planthydro
     use EDParamsMod        , only : max_nocomp_pfts_by_landuse, maxpatches_by_landuse
     use FatesConstantsMod  , only : n_landuse_cats
 
@@ -1019,6 +1021,209 @@ contains
      npft = size(EDPftvarcon_inst%freezetol,1)
 
      if(.not.is_master) return
+
+     ! Check that fates_vascular is 0 or 1, then that no PFT is both
+     ! non-vascular and woody.  Moss is identified via vascular(ft) == ifalse,
+     ! so the parameter must be binary for that test to be sound.
+     do ipft = 1,npft
+        if ( .not.any( prt_params%vascular(ipft) == [ifalse,itrue] ) ) then
+           write(fates_log(),*) 'fates_vascular must be 0 (non-vascular) or 1 (vascular).'
+           write(fates_log(),*) 'pft number: ',ipft,' fates_vascular: ',prt_params%vascular(ipft)
+           write(fates_log(),*) 'Please correct this before re-running. Aborting.'
+           call endrun(msg=errMsg(sourcefile, __LINE__))
+        end if
+        if ( ( prt_params%vascular(ipft) == ifalse ) .and. &
+             ( prt_params%woody(ipft) == itrue ) ) then
+           write(fates_log(),*) 'Non-vascular PFTs (fates_vascular = 0) cannot be woody.'
+           write(fates_log(),*) 'fates_vascular and fates_woody are set inconsistently'
+           write(fates_log(),*) 'for pft number: ',ipft
+           write(fates_log(),*) 'fates_vascular: ',prt_params%vascular(ipft)
+           write(fates_log(),*) 'fates_woody: ',prt_params%woody(ipft)
+           write(fates_log(),*) 'Please correct this discrepancy before re-running. Aborting.'
+           call endrun(msg=errMsg(sourcefile, __LINE__))
+        end if
+     end do
+
+     ! Check that the host's moss switch and the parameter file
+     ! agree on whether a non-vascular (moss) PFT is present.  If hlm_use_moss
+     ! is on, the parameter file must define at least one PFT with
+     ! fates_vascular = 0; if it is off, no PFT may set fates_vascular = 0.
+     if ( (hlm_use_moss == itrue) .neqv. any(prt_params%vascular(1:npft) == ifalse) ) then
+        write(fates_log(),*) 'hlm_use_moss and fates_vascular are set inconsistently.'
+        write(fates_log(),*) 'hlm_use_moss: ',hlm_use_moss
+        if (hlm_use_moss == itrue) then
+           write(fates_log(),*) 'hlm_use_moss is on, so the parameter file must define at'
+           write(fates_log(),*) 'least one PFT with fates_vascular = 0 (a moss PFT).'
+           write(fates_log(),*) 'No such PFT was found in the parameter file.'
+        else
+           write(fates_log(),*) 'hlm_use_moss is off, so no PFT in the parameter file may'
+           write(fates_log(),*) 'set fates_vascular = 0.'
+           write(fates_log(),*) 'At least one such PFT was found in the parameter file.'
+        end if
+        write(fates_log(),*) 'Please correct this discrepancy before re-running. Aborting.'
+        call endrun(msg=errMsg(sourcefile, __LINE__))
+     end if
+
+     ! Moss allocation is implemented only for the carbon-only PARTEH hypothesis
+     if ( hlm_parteh_mode == carbon_nitrogen_phosphorus .and. &
+          any(prt_params%vascular(1:npft) == ifalse) ) then
+        call endrun(msg='Non-vascular (moss) PFTs require hlm_parteh_mode = carbon_only', &
+             additional_msg=errMsg(sourcefile, __LINE__))
+     end if
+
+     ! Moss dbh is mat height, not a stem diameter. Inventory initialization would store
+     ! an inventory's tree diameters as moss dbh, so it is refused with moss on.
+     if ( hlm_use_moss == itrue .and. hlm_use_inventory_init == itrue ) then
+        write(fates_log(),*) 'Moss cannot be used with inventory initialization: an inventory''s tree'
+        write(fates_log(),*) 'diameters would be stored as moss dbh, which is mat height.'
+        write(fates_log(),*) 'hlm_use_moss: ',hlm_use_moss,' hlm_use_inventory_init: ',hlm_use_inventory_init
+        call endrun(msg='Moss (hlm_use_moss) is incompatible with inventory initialization (hlm_use_inventory_init)', &
+             additional_msg=errMsg(sourcefile, __LINE__))
+     end if
+
+     ! Plant hydraulics reads moss sapwood area and rooting depth from moss dbh, which is
+     ! mat height, as if it were a stem diameter, so it is refused with moss on.
+     if ( hlm_use_moss == itrue .and. hlm_use_planthydro == itrue ) then
+        write(fates_log(),*) 'Moss cannot be used with plant hydraulics: plant hydraulics would read'
+        write(fates_log(),*) 'moss sapwood area and rooting depth from mat height as if it were a stem diameter.'
+        write(fates_log(),*) 'hlm_use_moss: ',hlm_use_moss,' hlm_use_planthydro: ',hlm_use_planthydro
+        call endrun(msg='Moss (hlm_use_moss) is incompatible with plant hydraulics (hlm_use_planthydro)', &
+             additional_msg=errMsg(sourcefile, __LINE__))
+     end if
+
+     ! Moss growth relies on its leaf carbon being an exact, invertible function of
+     ! its dbh (mat height): dbh is set from leaf whenever leaf and its target differ by more than calloc_abs_error
+     ! (EvaluateAndCorrectDBH, up or down) and set back from leaf when a moss carbon deficit is paid
+     ! from leaf, both through dbh_from_bleaf, so every setting that would make the leaf target
+     ! differ from that function, or
+     ! store leaf carbon where the moss code does not look for it, is refused here.
+     ! Moss dbh is also mat height in centimeters, so a moss cohort's height in meters must
+     ! be its dbh divided by 100, and its crown area must be a fixed footprint per plant,
+     ! the same at any dbh and any site crown spread, so that leaf carbon divided by crown
+     ! area is mat height times the carbon density of the live mat. Every setting that
+     ! would break either geometry is refused here as well, except fates_allom_dbh_maxheight:
+     ! height mode 3 caps height there, so a mat taller than the cap is not dbh / 100, and that
+     ! cap is not checked here.
+     nleafage = size(prt_params%leaf_long,dim=2)
+     do ipft = 1,npft
+        if ( prt_params%vascular(ipft) /= ifalse ) cycle
+
+        if ( prt_params%allom_lmode(ipft) /= 2 ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_allom_lmode = 2 (2par_pwr):'
+           write(fates_log(),*) 'moss dbh is set from leaf carbon by inverting the leaf allometry,'
+           write(fates_log(),*) 'and only that leaf allometry mode has an inverse in dbh_from_bleaf.'
+           write(fates_log(),*) 'pft number: ',ipft,' fates_allom_lmode: ',prt_params%allom_lmode(ipft)
+           call endrun(msg='Non-vascular (moss) PFTs require fates_allom_lmode = 2', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+
+        if ( abs(prt_params%allom_d2bl2(ipft) - 1._r8) > nearzero ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_allom_d2bl2 = 1:'
+           write(fates_log(),*) 'moss leaf carbon must be linear in dbh (mat height), so that'
+           write(fates_log(),*) 'leaf carbon is the carbon of a mat of that height.'
+           write(fates_log(),*) 'pft number: ',ipft,' fates_allom_d2bl2: ',prt_params%allom_d2bl2(ipft)
+           call endrun(msg='Non-vascular (moss) PFTs require fates_allom_d2bl2 = 1', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+
+        if ( abs(prt_params%leaf_stor_priority(ipft)) > nearzero ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_alloc_store_priority_frac = 0:'
+           write(fates_log(),*) 'moss growth is meant to send each day''s carbon to growth of leaf (mat'
+           write(fates_log(),*) 'height) and reproduction after its leaf target has been reset to its leaf.'
+           write(fates_log(),*) 'A nonzero fraction puts leaf back after that reset, which would leave'
+           write(fates_log(),*) 'leaf above its target, so growth would skip leaf and send the rest to'
+           write(fates_log(),*) 'reproduction.'
+           write(fates_log(),*) 'pft number: ',ipft,' fates_alloc_store_priority_frac: ', &
+                prt_params%leaf_stor_priority(ipft)
+           call endrun(msg='Non-vascular (moss) PFTs require fates_alloc_store_priority_frac = 0', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+
+        if ( abs(EDPftvarcon_inst%trim_limit(ipft) - 1._r8) > nearzero ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_trim_limit = 1:'
+           write(fates_log(),*) 'canopy trim scales the leaf target, so a moss cohort trimmed below 1'
+           write(fates_log(),*) 'would carry less leaf than a mat of its height.'
+           write(fates_log(),*) 'pft number: ',ipft,' fates_trim_limit: ',EDPftvarcon_inst%trim_limit(ipft)
+           call endrun(msg='Non-vascular (moss) PFTs require fates_trim_limit = 1', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+
+        if ( prt_params%phen_leaf_habit(ipft) /= ievergreen ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require an evergreen fates_phen_leaf_habit:'
+           write(fates_log(),*) 'the leaf target is scaled by the leaf elongation factor, which is 1'
+           write(fates_log(),*) 'only for evergreen PFTs, so any other habit would break the link'
+           write(fates_log(),*) 'between moss leaf carbon and mat height.'
+           write(fates_log(),*) 'pft number: ',ipft,' fates_phen_leaf_habit: ',prt_params%phen_leaf_habit(ipft), &
+                ' (evergreen is ',ievergreen,')'
+           call endrun(msg='Non-vascular (moss) PFTs require an evergreen fates_phen_leaf_habit', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+
+        if ( prt_params%allom_hmode(ipft) /= 3 ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_allom_hmode = 3 (2-parameter power function):'
+           write(fates_log(),*) 'moss dbh is mat height in centimeters, so moss height in meters must be'
+           write(fates_log(),*) 'dbh / 100, which the power function gives with fates_allom_d2h1 = 0.01'
+           write(fates_log(),*) 'and fates_allom_d2h2 = 1.'
+           write(fates_log(),*) 'pft number: ',ipft,' fates_allom_hmode: ',prt_params%allom_hmode(ipft)
+           call endrun(msg='Non-vascular (moss) PFTs require fates_allom_hmode = 3', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+
+        if ( abs(prt_params%allom_d2h1(ipft) - 0.01_r8) > nearzero ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_allom_d2h1 = 0.01:'
+           write(fates_log(),*) 'moss dbh is mat height in centimeters, so moss height in meters must be'
+           write(fates_log(),*) 'dbh / 100, so the coefficient of the power-law height allometry must be 0.01.'
+           write(fates_log(),*) 'pft number: ',ipft,' fates_allom_d2h1: ',prt_params%allom_d2h1(ipft)
+           call endrun(msg='Non-vascular (moss) PFTs require fates_allom_d2h1 = 0.01', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+
+        if ( abs(prt_params%allom_d2h2(ipft) - 1._r8) > nearzero ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_allom_d2h2 = 1:'
+           write(fates_log(),*) 'moss dbh is mat height in centimeters, so moss height in meters must be'
+           write(fates_log(),*) 'dbh / 100, linear in dbh.'
+           write(fates_log(),*) 'pft number: ',ipft,' fates_allom_d2h2: ',prt_params%allom_d2h2(ipft)
+           call endrun(msg='Non-vascular (moss) PFTs require fates_allom_d2h2 = 1', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+
+        if ( abs(prt_params%allom_d2bl2(ipft) + prt_params%allom_blca_expnt_diff(ipft)) > nearzero ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_allom_d2bl2 + fates_allom_blca_expnt_diff = 0:'
+           write(fates_log(),*) 'their sum is the exponent of dbh in crown area, and moss crown area must be'
+           write(fates_log(),*) 'a fixed footprint per plant at any dbh, so that leaf carbon divided by'
+           write(fates_log(),*) 'crown area is mat height times the carbon density of the live mat.'
+           write(fates_log(),*) 'pft number: ',ipft,' fates_allom_d2bl2: ',prt_params%allom_d2bl2(ipft), &
+                ' fates_allom_blca_expnt_diff: ',prt_params%allom_blca_expnt_diff(ipft)
+           call endrun(msg='Non-vascular (moss) PFTs require fates_allom_d2bl2 + fates_allom_blca_expnt_diff = 0', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+
+        if ( abs(prt_params%allom_d2ca_coefficient_min(ipft) - &
+             prt_params%allom_d2ca_coefficient_max(ipft)) > nearzero ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require'
+           write(fates_log(),*) 'fates_allom_d2ca_coefficient_min = fates_allom_d2ca_coefficient_max:'
+           write(fates_log(),*) 'crown area per plant moves between them with the site''s crown spread, and'
+           write(fates_log(),*) 'moss crown area must be a fixed footprint per plant at any spread, so that'
+           write(fates_log(),*) 'leaf carbon divided by crown area is mat height times the carbon density'
+           write(fates_log(),*) 'of the live mat.'
+           write(fates_log(),*) 'pft number: ',ipft, &
+                ' fates_allom_d2ca_coefficient_min: ',prt_params%allom_d2ca_coefficient_min(ipft), &
+                ' fates_allom_d2ca_coefficient_max: ',prt_params%allom_d2ca_coefficient_max(ipft)
+           call endrun(msg='Non-vascular (moss) PFTs require fates_allom_d2ca_coefficient_min = ' // &
+                'fates_allom_d2ca_coefficient_max', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+     end do
+
+     if ( any(prt_params%vascular(1:npft) == ifalse) .and. nleafage /= 1 ) then
+        write(fates_log(),*) 'Non-vascular (moss) PFTs require exactly one leaf age class:'
+        write(fates_log(),*) 'the moss deficit draw takes carbon from the first leaf age class'
+        write(fates_log(),*) 'only, which holds all of a moss cohort''s leaf only when it is the'
+        write(fates_log(),*) 'sole class.'
+        write(fates_log(),*) 'number of leaf age classes (fates_leafage_class): ',nleafage
+        call endrun(msg='Non-vascular (moss) PFTs require exactly one leaf age class', &
+             additional_msg=errMsg(sourcefile, __LINE__))
+     end if
 
      select case (hlm_parteh_mode)
      case (carbon_nitrogen_phosphorus)

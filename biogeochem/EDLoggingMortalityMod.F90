@@ -1096,11 +1096,19 @@ contains
 
                dcmpy_frac = GetDecompyFrac(pft,leaf_organ,dcmpy)
 
-               new_litt%leaf_fines(dcmpy) = new_litt%leaf_fines(dcmpy) + &
-                    leaf_litter * donate_m2 * dcmpy_frac
-               
-               cur_litt%leaf_fines(dcmpy) = cur_litt%leaf_fines(dcmpy) + &
-                    leaf_litter * retain_m2 * dcmpy_frac
+               if (prt_params%vascular(pft) == ifalse) then
+                  new_litt%moss_fines(dcmpy) = new_litt%moss_fines(dcmpy) + &
+                       leaf_litter * donate_m2 * dcmpy_frac
+
+                  cur_litt%moss_fines(dcmpy) = cur_litt%moss_fines(dcmpy) + &
+                       leaf_litter * retain_m2 * dcmpy_frac
+               else
+                  new_litt%leaf_fines(dcmpy) = new_litt%leaf_fines(dcmpy) + &
+                       leaf_litter * donate_m2 * dcmpy_frac
+
+                  cur_litt%leaf_fines(dcmpy) = cur_litt%leaf_fines(dcmpy) + &
+                       leaf_litter * retain_m2 * dcmpy_frac
+               end if
 
                dcmpy_frac = GetDecompyFrac(pft,fnrt_organ,dcmpy)
                do ilyr = 1,nlevsoil

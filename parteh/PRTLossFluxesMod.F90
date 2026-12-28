@@ -25,6 +25,7 @@ module PRTLossFluxesMod
   use FatesConstantsMod, only : calloc_abs_error
   use FatesConstantsMod, only : itrue
   use FatesConstantsMod, only : ievergreen
+  use FatesConstantsMod, only : moss_leaf_floor
   use FatesGlobals     , only : endrun => fates_endrun
   use FatesGlobals     , only : fates_log 
   use shr_log_mod      , only : errMsg => shr_log_errMsg
@@ -629,7 +630,7 @@ contains
 
    ! ====================================================================================
    
-   subroutine PRTMaintTurnover(prt,ipft,icanlayer,is_drought)
+   subroutine PRTMaintTurnover(prt,ipft,icanlayer,is_drought,extra_leaf_turnover,leaf_turnover_scale)
       
       ! ---------------------------------------------------------------------------------
       ! Generic subroutine (wrapper) calling specialized routines handling
@@ -640,8 +641,13 @@ contains
       integer,intent(in)  :: icanlayer
       logical,intent(in)  :: is_drought  ! Is this plant/cohort operating in a drought
                                          ! stress context?
+      real(r8), intent(in), optional :: extra_leaf_turnover ! daily fraction of leaf lost on top of
+                                                            ! leaf longevity [1/day]
+      real(r8), intent(out), optional :: leaf_turnover_scale ! leaf removed over the leaf the day's
+                                                             ! fractions asked for, below 1 only where
+                                                             ! the moss leaf floor cut it short [-]
       
-      call MaintTurnoverSimpleRetranslocation(prt,ipft,icanlayer,is_drought)
+      call MaintTurnoverSimpleRetranslocation(prt,ipft,icanlayer,is_drought,extra_leaf_turnover,leaf_turnover_scale)
       
       
       return
@@ -649,7 +655,7 @@ contains
 
    ! ===================================================================================
    
-   subroutine MaintTurnoverSimpleRetranslocation(prt,ipft,icanlayer,is_drought)
+   subroutine MaintTurnoverSimpleRetranslocation(prt,ipft,icanlayer,is_drought,extra_leaf_turnover,leaf_turnover_scale)
 
       ! ---------------------------------------------------------------------------------
       ! This subroutine removes biomass from all applicable pools due to 
@@ -673,6 +679,11 @@ contains
       integer, intent(in)  :: icanlayer
       logical, intent(in)  :: is_drought   ! Is this plant/cohort operating in a drought
                                            ! stress context?
+      real(r8), intent(in), optional :: extra_leaf_turnover ! daily fraction of leaf lost on top of
+                                                            ! leaf longevity [1/day]
+      real(r8), intent(out), optional :: leaf_turnover_scale ! leaf removed over the leaf the day's
+                                                             ! fractions asked for, below 1 only where
+                                                             ! the moss leaf floor cut it short [-]
       
       integer  :: i_var            ! the variable index
       integer  :: element_id       ! the element associated w/ each variable
@@ -692,6 +703,9 @@ contains
       real(r8) :: retrans_frac     ! A temp for the retranslocated fraction
       real(r8) :: retrans_mass     ! The mass re-translocated [kg]
       real(r8) :: leaf_long        ! Leaf lifespan [years], either canopy or understory
+      logical  :: leaf_to_floor    ! Whether this leaf position is capped at moss_leaf_floor
+      real(r8) :: uncapped_turnover_mass ! Turnover the fractions asked of a leaf position
+                                         ! before the moss leaf floor capped it [kg]
       
       ! A temp for the actual turnover removed from pool
       real(r8), dimension(num_organ_types) :: base_turnover   
@@ -710,6 +724,10 @@ contains
          call endrun(msg=errMsg(__FILE__, __LINE__))
       end if
 
+      ! Nothing has been cut short until the moss leaf floor binds below
+      if (present(leaf_turnover_scale)) then
+         leaf_turnover_scale = 1.0_r8
+      end if
       
       ! -----------------------------------------------------------------------------------
       ! Calculate the turnover rates (maybe this should be done once in the parameter
@@ -769,6 +787,15 @@ contains
       else
          base_turnover(leaf_organ) = 0.0_r8
       endif
+
+      ! The extra leaf loss is added outside the longevity test above, so that it still
+      ! applies where the longevity in use (e.g., the understory one) is zero.
+      ! SSR: This is not something that I can ever imagine happening, but Claude did it.
+      ! Since this guard seemingly has no downside other than confusion (why necessary?),
+      ! I'm keeping it but adding this comment.
+      if (present(extra_leaf_turnover)) then
+         base_turnover(leaf_organ) = base_turnover(leaf_organ) + extra_leaf_turnover
+      end if
       
       base_turnover(repro_organ)  = 0.0_r8
 
@@ -836,11 +863,41 @@ contains
             
             turnover_mass = (1.0_r8 - retrans_frac) * base_turnover(organ_id) * prt%variables(i_var)%val(i_pos)
 
+            ! With an extra leaf loss (passed only for moss), leaf never goes below
+            ! moss_leaf_floor: moss dbh follows leaf, and leaf at zero would make it zero.
+            ! Leaf already at or below the floor loses nothing. The floor is a carbon
+            ! mass; moss is refused at startup under CNP, so only carbon reaches here.
+            leaf_to_floor = .false.
+            if (present(extra_leaf_turnover) .and. organ_id == leaf_organ) then
+               if (turnover_mass >= prt%variables(i_var)%val(i_pos) - moss_leaf_floor) then
+                  uncapped_turnover_mass = turnover_mass
+                  turnover_mass = max(0.0_r8, prt%variables(i_var)%val(i_pos) - moss_leaf_floor)
+                  leaf_to_floor = prt%variables(i_var)%val(i_pos) > moss_leaf_floor
+
+                  ! Report the share of the asked-for loss that the floor let through, and 0
+                  ! rather than 0/0 where nothing was asked for
+                  if (present(leaf_turnover_scale) .and. element_id == carbon12_element) then
+                     ! Moss has a single leaf age class, so this one position's scale is its whole leaf's
+                     if (uncapped_turnover_mass > 0.0_r8) then
+                        leaf_turnover_scale = turnover_mass / uncapped_turnover_mass
+                     else
+                        leaf_turnover_scale = 0.0_r8
+                     end if
+                  end if
+               end if
+            end if
+
             ! Remove mass from turnover from the organ of interest
             
             prt%variables(i_var)%turnover(i_pos) = prt%variables(i_var)%turnover(i_pos) + turnover_mass
             
             prt%variables(i_var)%val(i_pos)      = prt%variables(i_var)%val(i_pos)      - turnover_mass
+
+            ! Where the floor binds, set leaf to it rather than trusting the subtraction
+            ! to land on it exactly
+            if (leaf_to_floor) then
+               prt%variables(i_var)%val(i_pos) = moss_leaf_floor
+            end if
 
             ! If any mass is re-absorbed, send it to storage
             

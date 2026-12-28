@@ -92,6 +92,8 @@ module FatesAllometryMod
   use FatesConstantsMod, only : calloc_abs_error
   use FatesConstantsMod, only : fates_unset_r8
   use FatesConstantsMod, only : itrue
+  use FatesConstantsMod, only : ifalse
+  use FatesConstantsMod, only : min_max_dbh_for_trees
   use FatesConstantsMod, only : nearzero
   use FatesConstantsMod, only : pi_const
   use shr_log_mod      , only : errMsg => shr_log_errMsg
@@ -110,7 +112,10 @@ module FatesAllometryMod
   public :: bagw_allom    ! Generic AGWB (above grnd. woody bio) wrapper
   public :: blmax_allom   ! Generic maximum leaf biomass wrapper
   public :: bleaf         ! Generic actual leaf biomass wrapper
+  public :: dbh_from_bleaf ! Inverse of bleaf: plant diameter from leaf biomass
   public :: storage_fraction_of_target ! storage as fraction of leaf biomass
+  public :: is_trs_tree    ! Is the PFT a tree under the tree recruitment scheme?
+  public :: is_trs_nontree ! Is the PFT a non-tree under the tree recruitment scheme?
   public :: bsap_allom    ! Generic sapwood wrapper
   public :: bbgw_allom    ! Generic coarse root wrapper
   public :: bfineroot     ! Generic actual fine root biomass wrapper
@@ -129,11 +134,27 @@ module FatesAllometryMod
   public :: tree_lai_sai       ! LAI and SAI calculations must work together, thus they
                                ! should never be called separately
 
+  public :: jackson_beta_profile_type    ! The four fine-root profile mode
+  public :: exponential_1p_profile_type  ! codes; declared and explained below
+  public :: exponential_2p_profile_type
+  public :: top_layer_profile_type
+
   logical         , parameter :: verbose_logging = .false.
   character(len=*), parameter :: sourcefile = __FILE__
 
   
   logical, parameter :: debug = .false.
+
+  ! Fine-root profile methods, as encoded by the fates_allom_fnrt_prof_mode
+  ! parameter.  set_root_fraction dispatches on these, and PRTCheckParams
+  ! rejects a parameter file that asks for anything else.
+  ! 5 and not 4: mode 4 is a no-roots profile on another branch, so numbering
+  ! the top-layer profile 5 keeps the parameter-file encoding free of a
+  ! collision with that branch.
+  integer, parameter :: jackson_beta_profile_type   = 1
+  integer, parameter :: exponential_1p_profile_type = 2
+  integer, parameter :: exponential_2p_profile_type = 3
+  integer, parameter :: top_layer_profile_type      = 5
 
   character(len=1024) :: warn_msg   ! for defining a warning message
   
@@ -389,6 +410,18 @@ contains
     real(r8)               :: crown_reduction  ! crown reduction from damage
     real(r8)               :: branch_frac ! fraction of aboveground woody biomass in branches
    
+    ! A non-vascular PFT has no above-ground woody biomass: its dbh is its mat height,
+    ! not a stem or basal diameter, so every allometry below would read mat height as
+    ! one. With the moss parameters (fates_allom_agb1 of zero) the grass allometry
+    ! already gives exactly zero, which is what this returns.
+    if (prt_params%vascular(ipft) == ifalse) then
+       bagw = 0._r8
+       if (present(dbagwdd)) then
+          dbagwdd = 0._r8
+       end if
+       return
+    end if
+
     associate( p1           => prt_params%allom_agb1(ipft), &
                p2           => prt_params%allom_agb2(ipft), &
                p3           => prt_params%allom_agb3(ipft), &
@@ -637,6 +670,56 @@ contains
   
   ! =====================================================================================
 
+  subroutine dbh_from_bleaf(bl,ipft,crowndamage,canopy_trim,elongf_leaf,d)
+
+    ! -------------------------------------------------------------------------
+    ! This subroutine calculates the plant diameter whose actual target leaf
+    ! biomass, as given by bleaf, is bl. It is the inverse of bleaf.
+    ! -------------------------------------------------------------------------
+
+    real(r8),intent(in)    :: bl            ! plant leaf biomass [kgC]
+    integer(i4),intent(in) :: ipft          ! PFT index
+    integer(i4),intent(in) :: crowndamage   ! crown damage class [1: undamaged, >1: damaged]
+    real(r8),intent(in)    :: canopy_trim   ! trimming function
+    real(r8),intent(in)    :: elongf_leaf   ! Leaf elongation factor (phenology)
+    real(r8),intent(out)   :: d             ! plant diameter [cm]
+
+    real(r8) :: blmax            ! untrimmed, fully elongated, undamaged leaf biomass [kgC]
+    real(r8) :: crown_reduction  ! fraction of the crown lost to damage [0-1]
+
+    associate( allom_lmode => prt_params%allom_lmode(ipft),  &
+               p1          => prt_params%allom_d2bl1(ipft),  &
+               p2          => prt_params%allom_d2bl2(ipft),  &
+               c2b         => prt_params%c2b(ipft))
+
+      ! Only the uncapped power law (leaf mode 2) has an inverse here. Several of the
+      ! other leaf allometries stop growing leaf biomass at the diameter of maximum
+      ! height, above which no single diameter corresponds to a given leaf biomass.
+      if (allom_lmode /= 2) then
+         write(fates_log(),*) 'pft: ',ipft,' allom_lmode: ',allom_lmode
+         call endrun(msg='dbh_from_bleaf supports only leaf allometry mode 2 (2par_pwr)', &
+              additional_msg=errMsg(sourcefile, __LINE__))
+      end if
+
+      ! Undo the scalings bleaf applies to blmax, in the order bleaf applies them:
+      ! canopy trim, then the crown damage reduction (if damaged) and the elongation
+      ! factor.
+      if ( crowndamage > 1 ) then
+         call GetCrownReduction(crowndamage, crown_reduction)
+         blmax = bl / (elongf_leaf * canopy_trim * (1.0_r8 - crown_reduction))
+      else
+         blmax = bl / (elongf_leaf * canopy_trim)
+      end if
+
+      ! Invert d2blmax_2pwr: blmax = p1 * d**p2 / c2b
+      d = (blmax * c2b / p1)**(1.0_r8 / p2)
+
+    end associate
+
+  end subroutine dbh_from_bleaf
+
+  ! =====================================================================================
+
   subroutine storage_fraction_of_target(c_store_target, c_store, frac)
 
     !--------------------------------------------------------------------------------
@@ -661,6 +744,60 @@ contains
     frac = max(0._r8, c_store / max( c_store_target, nearzero) )
 
   end subroutine storage_fraction_of_target
+
+  ! =====================================================================================
+
+  pure logical function is_trs_tree(ipft)
+
+    !--------------------------------------------------------------------------------
+    ! Whether the tree recruitment scheme (TRS) treats this PFT as a tree, i.e., whether
+    ! it takes the TRS branch where the regeneration model is one of the TRS models.
+    !
+    ! A PFT is a TRS tree if it is vascular and its dbh at maximum height is greater
+    ! than min_max_dbh_for_trees. A non-vascular PFT is never a tree: its dbh is its
+    ! mat height, not a stem diameter, so its maximum dbh says nothing about whether
+    ! it is a tree. A vascular PFT whose maximum dbh equals the threshold exactly is
+    ! neither a tree nor a non-tree (see is_trs_nontree).
+    !
+    ! This tests the PFT only. Each caller keeps its own regeneration-model clause,
+    ! because the set of regeneration models that leads to the TRS branch differs
+    ! from one call site to another.
+    !--------------------------------------------------------------------------------
+
+    integer, intent(in) :: ipft ! plant functional type index
+
+    is_trs_tree = prt_params%vascular(ipft) == itrue .and. &
+         prt_params%allom_dbh_maxheight(ipft) > min_max_dbh_for_trees
+
+  end function is_trs_tree
+
+  ! =====================================================================================
+
+  pure logical function is_trs_nontree(ipft)
+
+    !--------------------------------------------------------------------------------
+    ! Whether the tree recruitment scheme (TRS) treats this PFT as a non-tree, i.e.,
+    ! whether it takes FATES's default regeneration branch even where the
+    ! regeneration model is one of the TRS models.
+    !
+    ! A PFT is a TRS non-tree if it is non-vascular, or if its dbh at maximum height
+    ! is less than min_max_dbh_for_trees (a shrub or grass). A non-vascular PFT is
+    ! always a non-tree: its dbh is its mat height, not a stem diameter, so its
+    ! maximum dbh says nothing about whether it is a tree. A vascular PFT whose
+    ! maximum dbh equals the threshold exactly is neither a tree nor a non-tree (see
+    ! is_trs_tree).
+    !
+    ! This tests the PFT only. Each caller keeps its own regeneration-model clause,
+    ! because the set of regeneration models that leads to the default branch differs
+    ! from one call site to another.
+    !--------------------------------------------------------------------------------
+
+    integer, intent(in) :: ipft ! plant functional type index
+
+    is_trs_nontree = prt_params%vascular(ipft) == ifalse .or. &
+         prt_params%allom_dbh_maxheight(ipft) < min_max_dbh_for_trees
+
+  end function is_trs_nontree
 
   ! =====================================================================================
 
@@ -2657,6 +2794,14 @@ contains
            call GetCrownReduction(crowndamage, crown_reduction)
            c_area = c_area/(1.0_r8 - crown_reduction)
         end if
+        ! A zero exponent makes crown area independent of dbh (as for a
+        ! fixed footprint), so no dbh can be recovered from it.  Return
+        ! the unset value so that callers fall back on another estimate,
+        ! e.g. fusion uses the number-weighted mean dbh.
+        if (abs(crown_area_to_dbh_exponent) < nearzero) then
+           dbh = fates_unset_r8
+           return
+        end if
         dbh = (c_area / spreadterm) ** (1./crown_area_to_dbh_exponent)
      endif
      
@@ -2791,15 +2936,14 @@ contains
     ! Two context exist 'hydraulic' and 'biomass'.  This allows us to
     ! allow different profiles for how water is drawn from the soil
     ! and different profiles to define the biomass for litter flux.
-    ! These two context can currently choose 1 of the following three
-    ! methods of defining the profile: 1) A 1 parameter exponential, 2)
-    ! a beta profile defined by Jackson et al. and 3) a 2 parameter
+    ! These two context can currently choose 1 of the following four
+    ! methods of defining the profile: 1) a beta profile defined by
+    ! Jackson et al., 2) a 1 parameter exponential and 3) a 2 parameter
     ! exponential.
+    ! A fourth method places the entire profile in the top soil layer.
+    ! Its mode code is 5 rather than 4; see top_layer_profile_type at
+    ! module scope, where all four codes are defined.
     ! All methods return a normalized profile.
-
-    integer, parameter :: jackson_beta_profile_type   = 1
-    integer, parameter :: exponential_1p_profile_type = 2
-    integer, parameter :: exponential_2p_profile_type = 3
 
     integer :: root_profile_type
     integer :: corr_id(1)        ! This is the bin with largest fraction
@@ -2814,6 +2958,11 @@ contains
        write(fates_log(),*) 'layer interface array should be 1 larger than'
        write(fates_log(),*) 'root fraction array'
        call endrun(msg=errMsg(sourcefile, __LINE__))
+       ! Not dead code: the unit test harness stubs the abort to return, and
+       ! without this the layer count below is taken off zi anyway - which
+       ! indexes root_fraction out of bounds when zi is the longer of the two,
+       ! and silently builds a profile over too few layers when it is not.
+       return
     end if
 
     nlevroot = ubound(zi,1)
@@ -2827,7 +2976,41 @@ contains
           write(fates_log(),*) 'A maximum rooting layer depth <0 was specified'
           call endrun(msg=errMsg(sourcefile, __LINE__))
        end if
-       nlevroot = min(max_nlevroot,nlevroot)
+       ! Floored at one soil layer, because the host may report an active
+       ! column with no layers in it at all.  CTSM passes
+       ! min(nlevsoil,altmax_lastyear_indx_col), and altmax_lastyear_indx_col
+       ! is zero out of a cold start and is refreshed only once a year, so a
+       ! cold-started column reports zero for the whole of its first model
+       ! year and a column that never thaws reports it forever.  Over a
+       ! zero-size slice no method can define a profile at all, and the whole
+       ! of the answer would come from the residual correction below instead.
+       ! The floor also covers a negative max_nlevroot, which the check above
+       ! does not: debug is a hardcoded .false. parameter that a developer has
+       ! to edit and recompile, so that check is dead in every build.
+       !
+       ! Bit-for-bit for the three methods that tolerated a zero-size slice,
+       ! and not because normalizing a single layer against itself gives
+       ! exactly 1.0.  That is true, but it is not what carries the identity:
+       ! even if layer 1 came back as 1 +/- d at the ULP scale, the residual
+       ! correction below would restore exactly 1.0, since 1 - (1 -/+ d) is
+       ! exact by Sterbenz and adding it back is exact.  All the identity
+       ! needs is that layer 1's raw weight be finite and nonzero.  A denormal
+       ! weight is the one gap - -ftz is in the base Intel flags for every
+       ! build, so it would flush to zero and then to NaN - but reaching one
+       ! takes a shape parameter in the tens of thousands, which flattens the
+       ! rest of the column regardless.
+       !
+       ! Inside present(max_nlevroot) deliberately, rather than applied to
+       ! nlevroot unconditionally: a caller handing over a zero-length
+       ! root_fraction with no max_nlevroot has ubound(zi,1) == 0, and
+       ! flooring that would add an out-of-bounds read of zi(1) to a call that
+       ! makes none today.  It does not rescue such a caller either way: the
+       ! same caller passing max_nlevroot now gets out-of-bounds slices of
+       ! both arrays where it used to get in-bounds zero-size ones, and the
+       ! residual correction below indexes outside a zero-size root_fraction
+       ! whichever way the floor goes.  No call site has fewer than one soil
+       ! layer, so none of that is reachable in the model.
+       nlevroot = max(1,min(max_nlevroot,nlevroot))
     end if
     
     select case(nint(prt_params%fnrt_prof_mode(ft)))
@@ -2838,11 +3021,18 @@ contains
     case ( exponential_2p_profile_type ) 
        call exponential_2p_root_profile(root_fraction(1:nlevroot), zi(0:nlevroot), & 
              prt_params%fnrt_prof_a(ft),prt_params%fnrt_prof_b(ft))
+    case ( top_layer_profile_type )
+       call top_layer_root_profile(root_fraction(1:nlevroot))
 
     case default
        write(fates_log(),*) 'An undefined root profile type was specified'
        write(fates_log(),*) 'Aborting'
        call endrun(msg=errMsg(sourcefile, __LINE__))
+       ! Not dead code: the unit test harness stubs the abort to return, and
+       ! without this control reaches the residual correction below, which
+       ! hands an unrecognized mode the whole of layer 1 - a well-formed
+       ! profile where the answer is meant to be an abort.
+       return
     end select
 
 
@@ -2982,6 +3172,50 @@ contains
 
     return
   end subroutine jackson_beta_root_profile
+
+  ! =====================================================================================
+
+  subroutine top_layer_root_profile(root_fraction)
+
+    ! -----------------------------------------------------------------------------------
+    ! Places the entire root profile in the top soil layer and exactly nothing below it,
+    ! for a plant whose water status should track surface moisture alone (a non-vascular
+    ! phototroph, say).
+    !
+    ! This cannot be had from the exponential or beta profiles at any shape parameters.
+    ! Those give every layer a strictly positive weight and then normalize, so however
+    ! steep they are made the deep layers keep a tiny nonzero fraction - and EDBtranMod
+    ! treats any layer with a nonzero root fraction and available water as a water
+    ! source regardless of how small that fraction is. Hence the exact 1 and exact 0
+    ! here.
+    !
+    ! The profile is normalized by construction, so set_root_fraction's residual
+    ! correction is exactly zero for it.
+    ! -----------------------------------------------------------------------------------
+    ! !ARGUMENTS
+    real(r8),intent(out) :: root_fraction(:) ! fraction of root mass in each soil layer
+
+    ! There is no layer 1 to fill if the caller handed over a zero-size profile.
+    ! set_root_fraction floors its layer count at one and so never does, but
+    ! another caller could.  The sibling methods need no such guard: their
+    ! per-layer loops are zero-trip, and they normalize with a whole-array
+    ! assignment, which performs no division at all when the array is zero-size.
+    if(size(root_fraction) < 1) then
+       write(fates_log(),*) 'the top-layer root profile needs at least one soil layer'
+       call endrun(msg=errMsg(sourcefile, __LINE__))
+       ! Not dead code: the unit test harness stubs the abort to return, and
+       ! without this the indexed write below runs on a zero-size array.
+       return
+    end if
+
+    ! Every layer is written here rather than leaning on set_root_fraction
+    ! having zeroed the whole array first, as the sibling methods also do: a
+    ! method that defines a profile should define all of it.
+    root_fraction(:) = 0._r8
+    root_fraction(1) = 1._r8
+
+    return
+  end subroutine top_layer_root_profile
 
   ! =====================================================================================
 

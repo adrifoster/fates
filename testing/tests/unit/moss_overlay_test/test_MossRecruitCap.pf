@@ -1,0 +1,372 @@
+module test_MossRecruitCap
+  !
+  ! DESCRIPTION:
+  !   Tests the two pieces of the cap on moss recruitment at the open area of the canopy
+  !   layer recruits enter.
+  !
+  !   FatesMossGrowthMod::MossRecruitCap turns a layer's open area and one recruit's crown
+  !   area into the largest number of recruits that fit, and must give none when the
+  !   layer has no open area.
+  !
+  !   EDCanopyStructureMod::CanopyLayerCrownArea sums the crown area of a patch's cohorts
+  !   in one canopy layer. It must recompute each cohort's crown area from the cohort's
+  !   current dbh, plant number, PFT and crown damage at the site spread it is given,
+  !   rather than read the cohort's stored c_area, which can be stale when recruitment
+  !   runs; and it must leave every cohort's stored c_area as it was. Its tests build one
+  !   patch through the patch and cohort factories, with cohorts chosen so that each of
+  !   the ways a layer sum can go wrong changes the answer (see BuildLayeredPatch).
+  !
+  !   setUp writes the crown-area allometry of the moss column and of one woody column,
+  !   so the expected crown areas below follow from this file, except for the damaged
+  !   cohort's crown loss, which is the parameter file's damage bin edge (80%) and to
+  !   which the 14.55 precondition in the layer-sum test is tied. InitMossOverlayGlobals
+  !   restores prt_params from the parameter file at the start of every suite's setUp.
+  !
+  use FatesConstantsMod,      only : r8 => fates_r8
+  use FatesConstantsMod,      only : ifalse, itrue
+  use FatesConstantsMod,      only : leaves_on
+  use FatesCohortMod,         only : fates_cohort_type
+  use FatesPatchMod,          only : fates_patch_type
+  use FatesFactoryMod,        only : CohortFactory
+  use FatesFactoryMod,        only : PatchFactory
+  use FatesMossGrowthMod,     only : MossRecruitCap
+  use EDCanopyStructureMod,   only : CanopyLayerCrownArea
+  use FatesInterfaceTypesMod, only : hlm_regeneration_model
+  use FatesInterfaceTypesMod, only : numpft
+  use FatesRadiationMemMod,   only : num_swb
+  use EDParamsMod,            only : nclmax
+  use EDParamsMod,            only : ED_val_history_damage_bin_edges
+  use PRTParametersMod,       only : prt_params
+  use MossOverlayFixtureMod,  only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossRecruitCap
+     type(fates_patch_type), pointer :: patch => null() ! patch holding the layered cohorts
+     integer :: moss_pft                                ! index of the moss column
+     integer :: woody_pft                               ! index of the woody column used as the non-moss PFT
+   contains
+     procedure :: setUp
+     procedure :: tearDown
+  end type TestMossRecruitCap
+
+  ! ------------------------------------------------------------------------------------
+  ! MossRecruitCap cases
+  ! ------------------------------------------------------------------------------------
+
+  ! Crown area of one recruit [m2/plant]
+  real(r8), parameter :: carea_per_recruit = 0.007_r8
+
+  ! Open area of a layer with room for some recruits [m2]
+  real(r8), parameter :: open_area_some_room = 0.03_r8
+
+  ! Open area of an overfull layer [m2]: negative, as the layer capacity less its crown
+  ! area is when the crowns already in it overfill it
+  real(r8), parameter :: open_area_overfull = -0.01_r8
+
+  ! Relative tolerance for a quotient computed two ways
+  real(r8), parameter :: rel_tol = 1.0e-12_r8
+
+  ! ------------------------------------------------------------------------------------
+  ! CanopyLayerCrownArea setup
+  ! ------------------------------------------------------------------------------------
+
+  ! Crown-area allometry setUp writes. Crown area per plant is
+  !   (spread*d2ca_max + (1-spread)*d2ca_min) * dbh**(d2bl2 + blca_expnt_diff)
+  ! times one less the crown reduction for a damaged crown. Leaf allometry mode 2 is the
+  ! uncapped power law, so no dbh cap enters. The values are powers of two or small
+  ! integers so that the expected areas tabled in BuildLayeredPatch are exact.
+  !
+  ! Moss: exponent 0, so crown area per plant is the coefficient whatever the dbh, as it
+  ! is for moss in the parameter file; min equal to max, so spread does not change it.
+  real(r8), parameter :: moss_d2ca = 0.0625_r8
+  real(r8), parameter :: moss_d2bl2 = 1.0_r8
+  real(r8), parameter :: moss_blca_expnt_diff = -1.0_r8
+  ! Woody: exponent 1.5; min and max differ, so the crown area depends on spread
+  real(r8), parameter :: woody_d2ca_min = 0.25_r8
+  real(r8), parameter :: woody_d2ca_max = 0.75_r8
+  real(r8), parameter :: woody_d2bl2 = 1.5_r8
+  real(r8), parameter :: woody_blca_expnt_diff = 0.0_r8
+  integer,  parameter :: uncapped_power_law = 2
+
+  ! Site spread passed to CanopyLayerCrownArea. Strictly between 0 and 1, so the woody
+  ! coefficient (0.25*0.75 + 0.75*0.25 = 0.375) differs from its value at spread 0
+  ! (0.25), at spread 1 (0.75), and with spread and one less spread swapped (0.625).
+  ! The factories build cohorts at spread 0, so stored c_area cannot match it either.
+  real(r8), parameter :: site_spread = 0.25_r8
+
+  ! Canopy layers: the layer summed, and the other layer of a two-layer patch
+  integer, parameter :: target_layer = 2
+  integer, parameter :: other_layer = 1
+
+  ! Crown damage classes: undamaged, and the damaged class the parameter file defines
+  integer, parameter :: undamaged = 1
+  integer, parameter :: damaged = 2
+
+  ! Patch age [yr] and area [m2]. Neither enters a layer sum.
+  real(r8), parameter :: patch_age = 10.0_r8
+  real(r8), parameter :: patch_area = 100.0_r8
+
+  ! Soil layer count the patch factory needs; nothing here reads the soil
+  integer, parameter :: n_soil = 4
+
+  ! The cohorts, in ascending height. Layers alternate, target layer outermost, so the
+  ! target layer's cohorts are interleaved with the other layer's whichever end of the
+  ! list a walk starts from. See BuildLayeredPatch for what each cohort is for.
+  integer, parameter :: n_cohorts = 5
+  integer, parameter :: cohort_layer(n_cohorts) = &           ! [1:n_cohorts]
+       [target_layer, other_layer, target_layer, other_layer, target_layer]
+  real(r8), parameter :: cohort_height(n_cohorts) = &         ! [1:n_cohorts], [m]
+       [0.1_r8, 0.2_r8, 0.3_r8, 0.4_r8, 0.5_r8]
+  real(r8), parameter :: cohort_dbh(n_cohorts) = &            ! [1:n_cohorts], [cm]
+       [2.0_r8, 16.0_r8, 4.0_r8, 3.0_r8, 9.0_r8]
+  real(r8), parameter :: cohort_n(n_cohorts) = &              ! [1:n_cohorts], [plants]
+       [24.0_r8, 1.0_r8, 3.0_r8, 40.0_r8, 2.0_r8]
+  integer, parameter :: cohort_damage(n_cohorts) = &          ! [1:n_cohorts]
+       [undamaged, undamaged, undamaged, undamaged, damaged]
+  ! Stored c_area each cohort is given before the call [m2]. Deliberately stale: none
+  ! equals the cohort's crown area at site_spread, and the target layer's stored values
+  ! sum to 33, not to its crown area. Nothing else in these tests reads c_area.
+  real(r8), parameter :: cohort_stale_c_area(n_cohorts) = &   ! [1:n_cohorts], [m2]
+       [5.0_r8, 7.0_r8, 11.0_r8, 13.0_r8, 17.0_r8]
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossRecruitCap), intent(inout) :: this
+
+    call InitMossOverlayGlobals()
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+    this%woody_pft = findloc(prt_params%woody(:), itrue, dim=1)
+
+    prt_params%allom_lmode(this%moss_pft) = uncapped_power_law
+    prt_params%allom_d2bl2(this%moss_pft) = moss_d2bl2
+    prt_params%allom_blca_expnt_diff(this%moss_pft) = moss_blca_expnt_diff
+    prt_params%allom_d2ca_coefficient_min(this%moss_pft) = moss_d2ca
+    prt_params%allom_d2ca_coefficient_max(this%moss_pft) = moss_d2ca
+
+    prt_params%allom_lmode(this%woody_pft) = uncapped_power_law
+    prt_params%allom_d2bl2(this%woody_pft) = woody_d2bl2
+    prt_params%allom_blca_expnt_diff(this%woody_pft) = woody_blca_expnt_diff
+    prt_params%allom_d2ca_coefficient_min(this%woody_pft) = woody_d2ca_min
+    prt_params%allom_d2ca_coefficient_max(this%woody_pft) = woody_d2ca_max
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine tearDown(this)
+    class(TestMossRecruitCap), intent(inout) :: this
+
+    if (associated(this%patch)) then
+       call this%patch%FreeMemory(hlm_regeneration_model, numpft)
+       deallocate(this%patch)
+    end if
+
+  end subroutine tearDown
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine BuildLayeredPatch(this)
+    !
+    ! Builds a patch with the five cohorts declared above, inserted in ascending height
+    ! with their stored c_area overwritten by the stale values. Crown areas at
+    ! site_spread, with damage factor f = 1 - (the damaged class's crown loss); the crown
+    ! loss is 0.8 in the parameter file (its damage bin edge is 80%), so f = 0.2:
+    !
+    !   cohort  layer   PFT    dbh  n   damage  crown area [m2]
+    !   1       target  moss    2   24  no      0.0625*24       =  1.5
+    !   2       other   woody  16    1  no      0.375*64*1      = 24
+    !   3       target  woody   4    3  no      0.375*8*3       =  9
+    !   4       other   moss    3   40  no      0.0625*40       =  2.5
+    !   5       target  woody   9    2  yes     0.375*27*2*f    =  4.05 at f = 0.2
+    !
+    ! so the target layer's crown area is 14.55 and the other layer's 26.5. Each target
+    ! cohort's area is distinct and positive, so reading one twice or skipping one
+    ! changes the sum; cohort 3 is a non-moss cohort in the target layer; cohorts 3 and
+    ! 5 depend on spread; cohorts 1, 3 and 5 have more than one plant; cohort 5 has a
+    ! damaged crown. Heights are set directly, not from allometry, to fix the list order;
+    ! nothing under test reads height.
+    !
+    class(TestMossRecruitCap), intent(inout) :: this
+
+    type(fates_cohort_type), pointer :: cohort ! the cohort being added
+    real(r8) :: can_lai(nclmax)                ! canopy-layer LAI the factory needs [m2/m2]
+    integer :: pft                             ! PFT of the cohort being added
+    integer :: k                               ! cohort index
+
+    can_lai(:) = 0.0_r8
+    call PatchFactory(this%patch, patch_age, patch_area, num_swb, numpft, n_soil)
+
+    do k = 1, n_cohorts
+       if (k == 1 .or. k == 4) then
+          pft = this%moss_pft
+       else
+          pft = this%woody_pft
+       end if
+       allocate(cohort)
+       call CohortFactory(cohort, pft, can_lai, dbh=cohort_dbh(k), number=cohort_n(k), &
+            crown_damage=cohort_damage(k), status=leaves_on, canopy_trim=1.0_r8, &
+            canopy_layer=cohort_layer(k), patch_area=patch_area)
+       cohort%height = cohort_height(k)
+       cohort%c_area = cohort_stale_c_area(k)
+       call this%patch%InsertCohort(cohort)
+    end do
+
+  end subroutine BuildLayeredPatch
+
+  ! ------------------------------------------------------------------------------------
+
+  function ExpectedCrownArea(this, k) result(c_area)
+    !
+    ! Crown area of cohort k at site_spread, from the allometry setUp writes, computed
+    ! here rather than through FatesAllometryMod.
+    !
+    class(TestMossRecruitCap), intent(in) :: this
+    integer, intent(in) :: k ! cohort index
+    real(r8) :: c_area       ! crown area of the whole cohort [m2]
+
+    real(r8) :: coef     ! crown-area coefficient at site_spread
+    real(r8) :: expnt    ! crown-area exponent on dbh
+    real(r8) :: damage_f ! fraction of the crown left after damage
+
+    if (k == 1 .or. k == 4) then
+       coef = moss_d2ca
+       expnt = moss_d2bl2 + moss_blca_expnt_diff
+    else
+       coef = site_spread*woody_d2ca_max + (1.0_r8 - site_spread)*woody_d2ca_min
+       expnt = woody_d2bl2 + woody_blca_expnt_diff
+    end if
+    if (cohort_damage(k) > undamaged) then
+       damage_f = 1.0_r8 - ED_val_history_damage_bin_edges(cohort_damage(k))/100.0_r8
+    else
+       damage_f = 1.0_r8
+    end if
+    c_area = coef * cohort_dbh(k)**expnt * cohort_n(k) * damage_f
+
+  end function ExpectedCrownArea
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine mossRecruitCap_openRoom_fillsOpenAreaWithFootprints(this)
+    ! MossRecruitCap must allow as many recruits as their crown areas fill the layer's
+    ! open area when the layer has room.
+    !
+    ! Open area 0.03 m2 at 0.007 m2 per recruit allows 0.03/0.007 recruits, about 4.29.
+    ! The result is not an integer: a cohort's plant number is continuous, so the cap
+    ! must not round.
+    class(TestMossRecruitCap), intent(inout) :: this
+
+    real(r8) :: expected ! recruits that fit [plants]
+
+    expected = open_area_some_room / carea_per_recruit
+    @assertEqual(expected, MossRecruitCap(open_area_some_room, carea_per_recruit), tolerance=rel_tol*expected)
+
+  end subroutine mossRecruitCap_openRoom_fillsOpenAreaWithFootprints
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine mossRecruitCap_overfullLayer_allowsNone(this)
+    ! MossRecruitCap must allow no recruits, not a negative number, when the crowns
+    ! already in the layer overfill it.
+    !
+    ! Open area -0.01 m2 at 0.007 m2 per recruit. Without the clamp the quotient is about
+    ! -1.43, which would remove plants rather than add none. This is the case that
+    ! covers a layer with no open area: an open area of exactly 0 cannot be pinned,
+    ! because 0/0.007 is already 0, so it gives 0 with or without the clamp and no
+    ! implementation could fail it.
+    class(TestMossRecruitCap), intent(inout) :: this
+
+    @assertEqual(0.0_r8, MossRecruitCap(open_area_overfull, carea_per_recruit))
+
+  end subroutine mossRecruitCap_overfullLayer_allowsNone
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine canopyLayerCrownArea_interleavedLayers_sumsTargetLayer(this)
+    ! CanopyLayerCrownArea must return the crown area of exactly the cohorts in the
+    ! requested layer, each recomputed from its current state at the given spread,
+    ! whatever their PFT and wherever they sit in the height-ordered cohort list.
+    !
+    ! The patch and expected areas are tabled in BuildLayeredPatch: the target layer's
+    ! crown area is 14.55 m2 (expected values are recomputed here from the allometry
+    ! setUp writes). Each of these faults changes the result: summing the other layer
+    ! (26.5) or both; skipping the non-moss cohort (1.5); reading any one cohort twice;
+    ! summing the stored c_area (33); stopping at the first cohort outside the layer,
+    ! from either end (1.5 or 4.05); ignoring site_spread, or using spread 0 (10.2);
+    ! using one plant per cohort; ignoring crown damage (30.75). The preconditions check
+    ! that the patch was built as tabled, so a failure here is about the sum.
+    class(TestMossRecruitCap), intent(inout) :: this
+
+    type(fates_cohort_type), pointer :: cohort ! cohort being walked
+    integer :: layers_by_height(n_cohorts)     ! [1:n_cohorts] layers, shortest first
+    real(r8) :: expected                       ! crown area of the target layer [m2]
+    integer :: k                               ! cohort index
+
+    call BuildLayeredPatch(this)
+
+    k = 0
+    cohort => this%patch%shortest
+    do while (associated(cohort))
+       k = k + 1
+       if (k <= n_cohorts) layers_by_height(k) = cohort%canopy_layer
+       cohort => cohort%taller
+    end do
+    @assertEqual(n_cohorts, k, message="precondition: patch holds every cohort")
+    @assertEqual(cohort_layer, layers_by_height, message="precondition: layers interleave in height order")
+    @assertTrue(this%moss_pft /= this%woody_pft, message="precondition: moss and woody columns differ")
+
+    expected = 0.0_r8
+    do k = 1, n_cohorts
+       if (cohort_layer(k) == target_layer) expected = expected + ExpectedCrownArea(this, k)
+    end do
+    @assertEqual(14.55_r8, expected, tolerance=rel_tol*expected, message="precondition: expected sum matches the table")
+
+    @assertEqual(expected, CanopyLayerCrownArea(this%patch, site_spread, target_layer), tolerance=rel_tol*expected)
+
+  end subroutine canopyLayerCrownArea_interleavedLayers_sumsTargetLayer
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine canopyLayerCrownArea_staleStoredCarea_leftUnchanged(this)
+    ! CanopyLayerCrownArea must leave every cohort's stored crown area as it was, in the
+    ! layer it sums and in the others, though the stored values are stale.
+    !
+    ! The patch tabled in BuildLayeredPatch, with each cohort's stored c_area set to
+    ! 5, 7, 11, 13 and 17 m2 in ascending height, none of them its crown area at
+    ! site_spread. After the call each cohort still holds exactly its stored value.
+    ! Writing the recomputed area back would change every one of them. This is kept
+    ! apart from canopyLayerCrownArea_interleavedLayers_sumsTargetLayer, which builds the
+    ! same patch, so that a wrong sum cannot stop this assertion from running.
+    class(TestMossRecruitCap), intent(inout) :: this
+
+    type(fates_cohort_type), pointer :: cohort ! cohort being walked
+    real(r8) :: layer_area                     ! result of the call, unused here [m2]
+    real(r8) :: c_area_after(n_cohorts)        ! [1:n_cohorts] stored c_area after the call, shortest first [m2]
+    integer :: k                               ! cohort index
+
+    call BuildLayeredPatch(this)
+
+    layer_area = CanopyLayerCrownArea(this%patch, site_spread, target_layer)
+
+    c_area_after(:) = -1.0_r8
+    k = 0
+    cohort => this%patch%shortest
+    do while (associated(cohort))
+       k = k + 1
+       if (k <= n_cohorts) c_area_after(k) = cohort%c_area
+       cohort => cohort%taller
+    end do
+    @assertEqual(n_cohorts, k, message="precondition: patch holds every cohort")
+    @assertEqual(cohort_stale_c_area, c_area_after, message="stored c_area after the call")
+
+  end subroutine canopyLayerCrownArea_staleStoredCarea_leftUnchanged
+
+end module test_MossRecruitCap

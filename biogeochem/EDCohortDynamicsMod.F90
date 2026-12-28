@@ -68,7 +68,9 @@ Module EDCohortDynamicsMod
   use FatesAllometryMod  , only : carea_allom
   use FatesAllometryMod  , only : bstore_allom
   use FatesAllometryMod  , only : ForceDBH
+  use FatesAllometryMod  , only : dbh_from_bleaf
   use FatesAllometryMod    , only : set_root_fraction
+  use FatesMossGrowthMod,     only : MossFusedDcum
   use PRTGenericMod,          only : carbon_only
   use PRTGenericMod,          only : carbon_nitrogen_phosphorus
   use PRTGenericMod,          only : prt_vartypes
@@ -373,8 +375,12 @@ contains
         
 
          ! live biomass pools are terminally depleted
+         ! A non-vascular (moss) PFT with no storage target has no storage
+         ! pool, so low storage does not terminate it.
          if ( ( sapw_c+leaf_c+fnrt_c ) < 1e-10_r8  .or.  &
-               store_c  < 1e-10_r8) then
+               (store_c  < 1e-10_r8 .and. &
+               (prt_params%vascular(currentCohort%pft) /= ifalse .or. &
+               prt_params%cushion(currentCohort%pft) > 0._r8))) then
             terminate = itrue
             termination_type = i_term_mort_type_cstarv
             if ( debug ) then
@@ -642,8 +648,13 @@ contains
        do dcmpy=1,ndcmpy
            dcmpy_frac = GetDecompyFrac(pft,leaf_organ,dcmpy)
 
-           litt%leaf_fines(dcmpy) = litt%leaf_fines(dcmpy) + &
-                 plant_dens * (leaf_m+repro_m) * dcmpy_frac
+           if (prt_params%vascular(pft) == ifalse) then
+              litt%moss_fines(dcmpy) = litt%moss_fines(dcmpy) + &
+                    plant_dens * (leaf_m+repro_m) * dcmpy_frac
+           else
+              litt%leaf_fines(dcmpy) = litt%leaf_fines(dcmpy) + &
+                    plant_dens * (leaf_m+repro_m) * dcmpy_frac
+           end if
 
            dcmpy_frac = GetDecompyFrac(pft,fnrt_organ,dcmpy)
            do sl=1,csite%nlevsoil
@@ -704,8 +715,8 @@ contains
      real(r8) :: newn
      real(r8) :: diff
      real(r8) :: coage_diff
-     real(r8) :: leaf_c_next   ! Leaf carbon * plant density of current (for weighting)
-     real(r8) :: leaf_c_curr   ! Leaf carbon * plant density of next (for weighting)
+     real(r8) :: leaf_c_next   ! Leaf carbon * plant density of next (for weighting)
+     real(r8) :: leaf_c_curr   ! Leaf carbon * plant density of current (for weighting)
      real(r8) :: leaf_c_target
      real(r8) :: dynamic_size_fusion_tolerance
      real(r8) :: dynamic_age_fusion_tolerance
@@ -837,6 +848,27 @@ contains
                                    if (hlm_use_cohort_age_tracking .eq.itrue) then
                                       call coagetype_class_index(currentCohort%coage, currentCohort%pft, &
                                            currentCohort%coage_class, currentCohort%coage_by_pft_class)
+                                   end if
+
+                                   ! Moss leaf-loss state. The stress-day count follows the parent holding more
+                                   ! leaf carbon, so each parent's leaf is read before the pools are mixed.
+                                   ! The daily leaf-loss diagnostics are per plant, so they take the mean
+                                   ! weighted by plant number, and so does the LAI the self-shading loss read.
+                                   if (prt_params%vascular(currentCohort%pft) == ifalse) then
+                                      leaf_c_curr = currentCohort%n * currentCohort%prt%GetState(leaf_organ, carbon12_element)
+                                      leaf_c_next = nextc%n * nextc%prt%GetState(leaf_organ, carbon12_element)
+                                      currentCohort%d_cum = MossFusedDcum(currentCohort%d_cum, leaf_c_curr, &
+                                           nextc%d_cum, leaf_c_next)
+                                      currentCohort%moss_stress_turnover = (currentCohort%n*currentCohort%moss_stress_turnover + &
+                                           nextc%n*nextc%moss_stress_turnover)/newn
+                                      currentCohort%moss_longevity_turnover = &
+                                           (currentCohort%n*currentCohort%moss_longevity_turnover + &
+                                           nextc%n*nextc%moss_longevity_turnover)/newn
+                                      currentCohort%moss_selfshade_turnover = &
+                                           (currentCohort%n*currentCohort%moss_selfshade_turnover + &
+                                           nextc%n*nextc%moss_selfshade_turnover)/newn
+                                      currentCohort%moss_selfshade_lai = (currentCohort%n*currentCohort%moss_selfshade_lai + &
+                                           nextc%n*nextc%moss_selfshade_lai)/newn
                                    end if
 
                                    ! Fuse all mass pools
@@ -1262,6 +1294,8 @@ contains
     ! If the current diameter of a plant is somehow less than what is allometrically
     ! consistent with stuctural biomass (or, in the case of grasses, leaf biomass)
     ! then correct (increase) the dbh to match that.
+    ! Non-vascular plants (mosses) are the exception: their dbh is set from leaf
+    ! biomass whenever the two disagree, in either direction.
     ! -----------------------------------------------------------------------------------
     
     ! argument
@@ -1340,7 +1374,31 @@ contains
        ! Target leaf biomass according to allometry, trimming and phenology
        call bleaf(dbh,ipft,icrowndamage, canopy_trim, elongf_leaf, target_leaf_c)
 
-       if( ( leaf_c - target_leaf_c ) > calloc_abs_error ) then
+       if( prt_params%vascular(ipft) == ifalse ) then
+
+          ! Moss dbh is mat height, and moss leaf biomass is that of a mat of that
+          ! height, so dbh follows leaf down as well as up. Stepping down here, after
+          ! the day's leaf turnover and before allocation, lowers the mat on the day leaf
+          ! is lost, and leaves allocation no deficit to refill, so the day's growth is
+          ! split between leaf and reproduction from wherever the loss left the mat.
+          ! The exact inverse of bleaf is used rather than ForceDBH, which only moves dbh
+          ! up and stops searching with the target up to calloc_abs_error below leaf; it
+          ! takes the same leaf elongation factor bleaf was given above, so that leaf
+          ! equals its target afterward.
+          ! This placement requires fates_alloc_store_priority_frac = 0 for moss (which
+          ! the parameter checks enforce): above 0, allocation would put back some of
+          ! the day's leaf turnover after this step, leaving leaf above its target, so
+          ! the day's growth would skip leaf and go to reproduction.
+          if( abs( leaf_c - target_leaf_c ) > calloc_abs_error ) then
+             call dbh_from_bleaf(leaf_c, ipft, icrowndamage, canopy_trim, elongf_leaf, dbh)
+             call h_allom(dbh, ipft, height_out)
+             delta_dbh = dbh - currentCohort%dbh
+             delta_height = height_out - currentCohort%height
+             currentCohort%dbh = dbh
+             currentCohort%height = height_out
+          end if
+
+       else if( ( leaf_c - target_leaf_c ) > calloc_abs_error ) then
           call ForceDBH( ipft, icrowndamage, canopy_trim, elongf_leaf, elongf_stem, &
                dbh, height_out, bl=leaf_c )
           delta_dbh = dbh - currentCohort%dbh

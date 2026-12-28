@@ -15,6 +15,13 @@ module EDMainMod
   use FatesInterfaceTypesMod        , only : hlm_current_month
   use FatesInterfaceTypesMod        , only : hlm_current_day
   use FatesInterfaceTypesMod        , only : hlm_use_planthydro
+  use FatesInterfaceTypesMod        , only : hlm_use_moss
+  use FatesInterfaceTypesMod        , only : hlm_moss_stress_turnover_max
+  use FatesInterfaceTypesMod        , only : hlm_moss_stress_onset_days
+  use FatesInterfaceTypesMod        , only : hlm_moss_stress_peak_days
+  use FatesInterfaceTypesMod        , only : hlm_moss_stress_end_days
+  use FatesInterfaceTypesMod        , only : hlm_moss_selfshade_lai_lim
+  use FatesInterfaceTypesMod        , only : hlm_moss_selfshade_coef
   use FatesInterfaceTypesMod        , only : hlm_parteh_mode
   use FatesInterfaceTypesMod        , only : hlm_use_cohort_age_tracking
   use FatesInterfaceTypesMod        , only : hlm_reference_date
@@ -116,6 +123,7 @@ module EDMainMod
   use FatesHistoryInterfaceMod, only : fates_hist
   use FatesLandUseChangeMod,  only: FatesGrazing
   use FatesCumulativeMemoryMod, only : UpdateCumulativeMemoryVars
+  use FatesMossGrowthMod,     only : MossMaintTurnover
 
   ! CIME Globals
   use shr_log_mod         , only : errMsg => shr_log_errMsg
@@ -128,6 +136,7 @@ module EDMainMod
   ! !PUBLIC MEMBER FUNCTIONS:
   public  :: ed_ecosystem_dynamics
   public  :: ed_update_site
+  public  :: UpdateMossWetness
     
   !
   ! !PRIVATE MEMBER FUNCTIONS:
@@ -221,7 +230,6 @@ contains
         call satellite_phenology(currentSite, bc_in )
       end if ! SP phenology
     end if
-
 
     if (hlm_use_ed_st3.eq.ifalse.and.hlm_use_sp.eq.ifalse) then   ! Bypass if ST3
        
@@ -581,7 +589,15 @@ contains
              is_drought = any(currentSite%phen_status(ft) == &
                   [phen_dstat_timeoff,phen_dstat_moistoff,phen_dstat_pshed])
 
-             call PRTMaintTurnover(currentCohort%prt,ft, currentCohort%canopy_layer,is_drought)
+             if (prt_params%vascular(ft) == ifalse) then
+
+                call MossMaintTurnover(currentCohort, is_drought, hlm_moss_stress_onset_days, &
+                     hlm_moss_stress_peak_days, hlm_moss_stress_end_days, hlm_moss_stress_turnover_max, &
+                     hlm_moss_selfshade_lai_lim, hlm_moss_selfshade_coef)
+
+             else
+                call PRTMaintTurnover(currentCohort%prt,ft, currentCohort%canopy_layer,is_drought)
+             end if
              
              ! -----------------------------------------------------------------------------------
              ! Call the routine that advances leaves in age.
@@ -606,6 +622,8 @@ contains
           ! If the current diameter of a plant is somehow less than what is consistent
           ! with what is allometrically consistent with the stuctural biomass, then
           ! correct the dbh to match.
+          ! For non-vascular plants (mosses), dbh is instead set from leaf biomass in
+          ! either direction, so it also falls on the day leaf is lost.
           call EvaluateAndCorrectDBH(currentCohort,delta_dbh,delta_height)
           
           ! We want to save these values for the newly recovered cohort as well
@@ -1085,6 +1103,7 @@ contains
                 write(fates_log(),*) 'AG CWD: ', sum(litt%ag_cwd)
                 write(fates_log(),*) 'BG CWD (by layer): ', sum(litt%bg_cwd,dim=1)
                 write(fates_log(),*) 'leaf litter:',sum(litt%leaf_fines)
+                if (hlm_use_moss == itrue) write(fates_log(),*) 'moss litter:',sum(litt%moss_fines)
                 write(fates_log(),*) 'root litter (by layer): ',sum(litt%root_fines,dim=1)
                 write(fates_log(),*) 'land_use_label: ',currentPatch%land_use_label
                 write(fates_log(),*) 'use_this_pft: ', currentSite%use_this_pft(:)
@@ -1209,5 +1228,50 @@ contains
     enddo
 
  end subroutine bypass_dynamics
+
+  !-------------------------------------------------------------------------------!
+
+  subroutine UpdateMossWetness(currentSite, bc_in)
+    ! !DESCRIPTION:
+    ! Diagnose the moss wetness proxies. This is deliberately the *only* writer, and it runs every timestep. It is called from an HLM that has filled every site (including ones without exposed vegetation) with real values. It runs before photosynthesis and fire, both of which need it.
+    !
+    ! !USES:
+    use EDCanopyStructureMod, only : calc_areaindex_unfloored
+    !
+    ! !ARGUMENTS
+    type(ed_site_type), intent(inout), target  :: currentSite
+    type(bc_in_type)        , intent(in)             :: bc_in
+    !
+    ! !LOCALS
+    type(fates_patch_type), pointer :: currentPatch
+    real(r8) :: exposed_vai, total_vai  ! exposed and total vegetative area index (LAI+SAI) [m2 m-2]
+
+    if (hlm_use_moss == ifalse) then
+       return
+    end if
+
+    currentPatch => currentSite%oldest_patch
+    do while(associated(currentPatch))
+       if (currentPatch%nocomp_pft_label == nocomp_bareground) then
+          currentPatch => currentPatch%younger
+          cycle
+       end if
+       exposed_vai = calc_areaindex_unfloored(currentPatch,'elai') + &
+            calc_areaindex_unfloored(currentPatch,'esai')
+       total_vai = calc_areaindex_unfloored(currentPatch,'tlai') + &
+            calc_areaindex_unfloored(currentPatch,'tsai')
+       call currentPatch%UpdateMossFwetLiq( &
+            bc_in%liqcan_pa(currentPatch%patchno), bc_in%liqcanmx_pa(currentPatch%patchno), &
+            exposed_vai, &
+            bc_in%h2o_liqvol_sl(1), bc_in%watsat_sl(1))
+       call currentPatch%UpdateMossFwetTot( &
+            bc_in%liqcan_pa(currentPatch%patchno), bc_in%liqcanmx_pa(currentPatch%patchno), &
+            bc_in%snocan_pa(currentPatch%patchno), bc_in%snocanmx_pa(currentPatch%patchno), &
+            exposed_vai, total_vai, &
+            bc_in%h2o_totvol_sl(1), bc_in%watsat_sl(1))
+       currentPatch => currentPatch%younger
+    end do
+
+  end subroutine UpdateMossWetness
 
 end module EDMainMod

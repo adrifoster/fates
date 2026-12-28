@@ -1,0 +1,227 @@
+module test_MossStorageRefill
+  !
+  ! DESCRIPTION:
+  !   Tests the storage refill in phase 1 of PRTAllometricCarbonMod's
+  !   DailyPRTAllometricCarbon: with a non-negative carbon balance, phase 1 moves part of
+  !   the balance into storage, the part shrinking as storage approaches its allometric
+  !   target. The refill divides storage by that target. A moss cohort has a storage
+  !   cushion of zero and so a target of zero, and phase 1 must then send nothing to
+  !   storage. A grass mirror with an ordinary target checks that the refill is otherwise
+  !   unchanged.
+  !
+  !   Phase 1 is called alone. Turnover is zeroed after the pools are set, so that no
+  !   leaf or fine-root replacement draws on the balance before the refill.
+  !
+  use FatesConstantsMod,     only : r8 => fates_r8
+  use FatesConstantsMod,     only : ifalse, itrue
+  use FatesConstantsMod,     only : leaves_on
+  use FatesCohortMod,        only : fates_cohort_type
+  use FatesFactoryMod,       only : CohortFactory
+  use FatesAllometryMod,     only : bstore_allom
+  use FatesInterfaceTypesMod, only : hlm_use_planthydro
+  use FatesInterfaceTypesMod, only : hlm_use_sp
+  use FatesInterfaceTypesMod, only : nleafage
+  use EDParamsMod,           only : nclmax
+  use PRTParametersMod,      only : prt_params
+  use PRTGenericMod,         only : SetState
+  use PRTGenericMod,         only : carbon12_element
+  use PRTGenericMod,         only : leaf_organ
+  use PRTGenericMod,         only : fnrt_organ
+  use PRTGenericMod,         only : sapw_organ
+  use PRTGenericMod,         only : store_organ
+  use PRTGenericMod,         only : struct_organ
+  use PRTGenericMod,         only : repro_organ
+  use MossOverlayFixtureMod, only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossStorageRefill
+     type(fates_cohort_type), pointer :: cohort => null() ! the cohort under test
+     integer :: moss_pft                                  ! index of the moss column
+     integer :: grass_pft                                 ! index of the grass column used for the mirror
+   contains
+     procedure :: setUp
+     procedure :: tearDown
+  end type TestMossStorageRefill
+
+  ! Moss settings written over the moss column of prt_params in memory. The cushion is
+  ! the one the tests turn on; the rest give moss a leaf target linear in dbh and no
+  ! woody or fine-root target, as the moss overlay does.
+  integer,  parameter :: lmode_test = 2              ! fates_allom_lmode
+  real(r8), parameter :: d2bl1_test = 5.0e-4_r8      ! fates_allom_d2bl1 [kg biomass/cm]
+  real(r8), parameter :: d2bl2_test = 1.0_r8         ! fates_allom_d2bl2
+  real(r8), parameter :: c2b_test = 2.0_r8           ! fates_c2b [kg biomass/kgC]
+  real(r8), parameter :: agb1_test = 0.0_r8          ! fates_allom_agb1
+  real(r8), parameter :: l2fr_test = 0.0_r8          ! fates_allom_l2fr
+  real(r8), parameter :: cushion_test = 0.0_r8       ! fates_alloc_storage_cushion: storage target zero
+  real(r8), parameter :: store_priority_test = 0.0_r8 ! fates_alloc_store_priority_frac
+
+  ! Leaf carbon per cm of dbh for the moss settings above, d2bl1/c2b [kgC/cm]
+  real(r8), parameter :: leaf_per_dbh = d2bl1_test/c2b_test
+
+  ! Cohort dbh [cm]. The grass value is below the grass column's dbh at maximum height,
+  ! so its leaf, and with it its storage target, still grows with dbh.
+  real(r8), parameter :: dbh_moss = 2.0_r8
+  real(r8), parameter :: dbh_grass = 3.0_r8
+
+  ! Carbon balance handed to the moss cohort [kgC per plant]. Positive, so phase 1 takes
+  ! the refill branch rather than drawing storage down.
+  real(r8), parameter :: balance_moss = 1.0e-5_r8
+
+  ! Grass storage and balance, as fractions of the grass storage target. Storage starts
+  ! halfway to the target, so the refill's exponential factor, exp(-f**4) - exp(-1) with
+  ! f the storage fraction, is about 0.57 and depends on the divisor. The balance is a
+  ! quarter of the target, so the exponential term sends about 0.14 of the target to
+  ! storage, well short of the 0.5 still missing: the exponential term, not the
+  ! shortfall, sets the flux.
+  real(r8), parameter :: store_fraction_grass = 0.5_r8
+  real(r8), parameter :: balance_fraction_grass = 0.25_r8
+
+  ! Relative tolerance on the grass storage flux and residual balance. Both are a few
+  ! roundings of numbers of order one times the target, so this is about four orders of
+  ! magnitude above double-precision machine epsilon (2.2e-16).
+  real(r8), parameter :: rel_tol = 1.0e-12_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossStorageRefill), intent(inout) :: this
+
+    this%cohort => null()
+
+    call InitMossOverlayGlobals()
+
+    hlm_use_planthydro = ifalse
+    hlm_use_sp = ifalse
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+    this%grass_pft = findloc(prt_params%vascular(:) == itrue .and. prt_params%woody(:) == ifalse, .true., dim=1)
+
+    prt_params%allom_lmode(this%moss_pft) = lmode_test
+    prt_params%allom_d2bl1(this%moss_pft) = d2bl1_test
+    prt_params%allom_d2bl2(this%moss_pft) = d2bl2_test
+    prt_params%c2b(this%moss_pft) = c2b_test
+    prt_params%allom_agb1(this%moss_pft) = agb1_test
+    prt_params%allom_l2fr(this%moss_pft) = l2fr_test
+    prt_params%cushion(this%moss_pft) = cushion_test
+    prt_params%leaf_stor_priority(this%moss_pft) = store_priority_test
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine tearDown(this)
+    class(TestMossStorageRefill), intent(inout) :: this
+
+    if (associated(this%cohort)) then
+       call this%cohort%FreeMemory()
+       deallocate(this%cohort)
+    end if
+
+  end subroutine tearDown
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine MakeCohort(this, pft, dbh)
+    !
+    ! Builds a one-plant cohort of pft at dbh with leaves on, through the cohort factory.
+    !
+    class(TestMossStorageRefill), intent(inout) :: this
+    integer,  intent(in) :: pft ! PFT index
+    real(r8), intent(in) :: dbh ! dbh [cm]
+
+    real(r8) :: can_lai(nclmax) ! canopy-layer LAI the factory needs [m2/m2]
+
+    can_lai(:) = 0.0_r8
+    allocate(this%cohort)
+    call CohortFactory(this%cohort, pft, can_lai, dbh=dbh, number=1.0_r8, &
+         status=leaves_on, canopy_trim=1.0_r8)
+    this%cohort%dbh = dbh
+    this%cohort%canopy_trim = 1.0_r8
+    this%cohort%efleaf_coh = 1.0_r8
+    this%cohort%status_coh = leaves_on
+
+  end subroutine MakeCohort
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine phase1_zeroStorageTarget_positiveBalance_storesNothing(this)
+    ! Phase 1 must send nothing to storage, and leave the carbon balance untouched, for
+    ! a moss cohort whose storage target is zero.
+    !
+    ! dbh 2 cm, leaf on the leaf-dbh identity (5e-4 kgC), storage and every other pool
+    ! zero, carbon balance 1e-5 kgC. With the cushion at zero the storage target is zero,
+    ! so storage is both empty and already at its target.
+    class(TestMossStorageRefill), intent(inout) :: this
+
+    integer :: iage ! leaf age class
+
+    call MakeCohort(this, this%moss_pft, dbh_moss)
+
+    call SetState(this%cohort%prt, leaf_organ, carbon12_element, leaf_per_dbh*dbh_moss, 1)
+    do iage = 2, nleafage
+       call SetState(this%cohort%prt, leaf_organ, carbon12_element, 0.0_r8, iage)
+    end do
+    call SetState(this%cohort%prt, fnrt_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, sapw_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, store_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, struct_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, repro_organ, carbon12_element, 0.0_r8)
+    call this%cohort%prt%ZeroRates()
+    this%cohort%npp_acc = balance_moss
+
+    call this%cohort%prt%DailyPRT(phase=1)
+
+    @assertEqual(0.0_r8, this%cohort%prt%GetState(store_organ, carbon12_element), message="storage carbon")
+    @assertEqual(balance_moss, this%cohort%npp_acc, message="carbon balance")
+
+  end subroutine phase1_zeroStorageTarget_positiveBalance_storesNothing
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine phase1_positiveStorageTarget_refillUnchanged(this)
+    ! Phase 1 must refill a grass cohort's storage by the exponential share of its carbon
+    ! balance when storage is below a positive target.
+    !
+    ! Grass at dbh 3 cm with the pools the factory gives it, except storage, which is set
+    ! to half the storage target; the balance is a quarter of the target. The expected
+    ! flux is computed here from the refill formula, balance*(exp(-f**4) - exp(-1)) with
+    ! f = storage/target = 0.5, and the balance must fall by the same amount. The flux
+    ! depends on the target through f, so a change to how phase 1 divides by the target
+    ! changes it. The moss counterpart is
+    ! phase1_zeroStorageTarget_positiveBalance_storesNothing.
+    class(TestMossStorageRefill), intent(inout) :: this
+
+    real(r8) :: target_store ! grass storage target [kgC]
+    real(r8) :: store_start  ! storage before the call [kgC]
+    real(r8) :: balance      ! carbon balance before the call [kgC]
+    real(r8) :: expected     ! expected value of the quantity asserted next
+    real(r8) :: actual       ! actual value of the quantity asserted next
+
+    call MakeCohort(this, this%grass_pft, dbh_grass)
+
+    call bstore_allom(dbh_grass, this%grass_pft, this%cohort%crowndamage, this%cohort%canopy_trim, target_store)
+    @assertGreaterThan(target_store, 0.0_r8, message="precondition: grass storage target is positive")
+
+    store_start = store_fraction_grass*target_store
+    balance = balance_fraction_grass*target_store
+    call SetState(this%cohort%prt, store_organ, carbon12_element, store_start)
+    call this%cohort%prt%ZeroRates()
+    this%cohort%npp_acc = balance
+
+    call this%cohort%prt%DailyPRT(phase=1)
+
+    expected = balance*(exp(-store_fraction_grass**4) - exp(-1.0_r8))
+    actual = this%cohort%prt%GetState(store_organ, carbon12_element) - store_start
+    @assertEqual(expected, actual, tolerance=rel_tol*expected, message="storage increment")
+
+    expected = balance - expected
+    @assertEqual(expected, this%cohort%npp_acc, tolerance=rel_tol*expected, message="carbon balance after the refill")
+
+  end subroutine phase1_positiveStorageTarget_refillUnchanged
+
+end module test_MossStorageRefill

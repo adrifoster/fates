@@ -1,0 +1,244 @@
+module test_MossSelfShading
+  !
+  ! DESCRIPTION:
+  !   Tests moss leaf loss to self-shading. When a moss cohort's LAI per unit crown area
+  !   exceeds a limit, it loses a daily fraction of its leaf that grows exponentially with
+  !   the excess, exp(l_coef * (lai - lai_lim)) - 1 (FatesMossGrowthMod's
+  !   MossSelfShadingTurnoverRate); at or below the limit it loses nothing, never a
+  !   negative fraction. A copied cohort carries the day's self-shading leaf loss and the
+  !   LAI that loss was computed from.
+  !
+  !   The rate is tested with a limit and a coefficient that are not the model defaults
+  !   and that differ from each other and from the LAI of the case well above the limit, so that a
+  !   function reading its arguments in the wrong order would show.
+  !
+  use FatesConstantsMod,      only : r8 => fates_r8
+  use FatesConstantsMod,      only : ifalse
+  use FatesConstantsMod,      only : ievergreen
+  use FatesConstantsMod,      only : leaves_on
+  use FatesCohortMod,         only : fates_cohort_type
+  use FatesFactoryMod,        only : CohortFactory
+  use FatesMossGrowthMod,     only : MossSelfShadingTurnoverRate
+  use FatesInterfaceTypesMod, only : hlm_use_planthydro
+  use FatesInterfaceTypesMod, only : hlm_use_sp
+  use EDParamsMod,            only : nclmax
+  use PRTParametersMod,       only : prt_params
+  use MossOverlayFixtureMod,  only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossSelfShading
+     type(fates_cohort_type), pointer :: cohort => null()      ! the cohort Copy reads from
+     type(fates_cohort_type), pointer :: copy_target => null() ! the cohort Copy writes into
+     integer :: moss_pft                                       ! index of the moss column
+   contains
+     procedure :: setUp
+     procedure :: tearDown
+  end type TestMossSelfShading
+
+  ! LAI above which self-shading loss begins [m2 leaf/m2 crown], and the loss's
+  ! exponential coefficient [m2 crown/m2 leaf]. Neither is the model default.
+  real(r8), parameter :: lai_lim_test = 1.7_r8
+  real(r8), parameter :: l_coef_test = 0.05_r8
+
+  ! LAI below the limit [m2 leaf/m2 crown]: non-zero, so that it differs from the
+  ! zero-LAI case
+  real(r8), parameter :: lai_below_limit = 1.0_r8
+
+  ! LAI well above the limit [m2 leaf/m2 crown]: 1.3 above it
+  real(r8), parameter :: lai_above_limit = 3.0_r8
+
+  ! Excess over the limit of the just-above case [m2 leaf/m2 crown]: small enough that
+  ! the loss there is tiny, large enough that lai_lim_test plus it is a different double
+  real(r8), parameter :: lai_excess_tiny = 1.0e-9_r8
+
+  ! Moss cohort dbh [cm] for the Copy test; only has to be a size the cohort factory can
+  ! build
+  real(r8), parameter :: dbh_moss = 2.0_r8
+
+  ! Values the Copy test gives the source cohort. They differ from each other and from
+  ! the target's starting zeros; the LAI is above lai_lim_test, as it would be on a day
+  ! with a self-shading loss.
+  real(r8), parameter :: selfshade_turnover_copy = 3.5e-6_r8 ! [kgC/plant/day]
+  real(r8), parameter :: selfshade_lai_copy = 2.9_r8         ! [m2 leaf/m2 crown]
+
+  ! Relative tolerance on the rate above the limit: a few roundings in exp and in the
+  ! order of operations, about four orders of magnitude above double-precision machine
+  ! epsilon
+  real(r8), parameter :: rel_tol = 1.0e-12_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossSelfShading), intent(inout) :: this
+
+    this%cohort => null()
+    this%copy_target => null()
+
+    call InitMossOverlayGlobals()
+
+    hlm_use_planthydro = ifalse
+    hlm_use_sp = ifalse
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+
+    prt_params%phen_leaf_habit(this%moss_pft) = ievergreen
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine tearDown(this)
+    class(TestMossSelfShading), intent(inout) :: this
+
+    if (associated(this%cohort)) then
+       call this%cohort%FreeMemory()
+       deallocate(this%cohort)
+    end if
+    if (associated(this%copy_target)) then
+       call this%copy_target%FreeMemory()
+       deallocate(this%copy_target)
+    end if
+
+  end subroutine tearDown
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine MakeMossCohort(cohort, pft)
+    !
+    ! Builds a one-plant, untrimmed moss cohort at dbh_moss in the top canopy layer with
+    ! leaves on, through the cohort factory.
+    !
+    type(fates_cohort_type), pointer, intent(inout) :: cohort ! the cohort to build
+    integer, intent(in) :: pft                                ! moss PFT index
+
+    real(r8) :: can_lai(nclmax) ! canopy-layer LAI the factory needs [m2/m2]
+
+    can_lai(:) = 0.0_r8
+    allocate(cohort)
+    call CohortFactory(cohort, pft, can_lai, dbh=dbh_moss, number=1.0_r8, &
+         status=leaves_on, canopy_trim=1.0_r8, canopy_layer=1)
+
+  end subroutine MakeMossCohort
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine selfShadeRate_zeroLai_noLoss(this)
+    ! A moss cohort with no leaf area must lose nothing to self-shading, not a negative
+    ! fraction.
+    !
+    ! LAI 0 against a limit of 1.7 and a coefficient of 0.05 must give exactly 0. The
+    ! exponential applied below the limit would give exp(0.05 x -1.7) - 1, about -0.081.
+    class(TestMossSelfShading), intent(inout) :: this
+
+    @assertEqual(0.0_r8, MossSelfShadingTurnoverRate(0.0_r8, lai_lim_test, l_coef_test), message="rate at zero LAI")
+
+  end subroutine selfShadeRate_zeroLai_noLoss
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine selfShadeRate_laiBelowLimit_noLoss(this)
+    ! A moss cohort whose LAI is below the self-shading limit must lose nothing to
+    ! self-shading, not a negative fraction.
+    !
+    ! LAI 1.0 against a limit of 1.7 and a coefficient of 0.05 must give exactly 0. The
+    ! exponential applied below the limit would give exp(0.05 x -0.7) - 1, about -0.034.
+    class(TestMossSelfShading), intent(inout) :: this
+
+    @assertEqual(0.0_r8, MossSelfShadingTurnoverRate(lai_below_limit, lai_lim_test, l_coef_test), message="rate below the limit")
+
+  end subroutine selfShadeRate_laiBelowLimit_noLoss
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine selfShadeRate_laiAtLimit_noLoss(this)
+    ! A moss cohort whose LAI is exactly at the self-shading limit must lose nothing to
+    ! self-shading.
+    !
+    ! LAI 1.7 against a limit of 1.7 and a coefficient of 0.05 must give exactly 0. The
+    ! formula itself is exactly 0 here, so this case pins the limit's position rather than
+    ! the threshold's existence: a threshold set slightly below the limit, combined with
+    ! an exponential in LAI rather than in the excess over the limit, would give
+    ! exp(0.05 x 1.7) - 1, about 0.089.
+    class(TestMossSelfShading), intent(inout) :: this
+
+    @assertEqual(0.0_r8, MossSelfShadingTurnoverRate(lai_lim_test, lai_lim_test, l_coef_test), message="rate at the limit")
+
+  end subroutine selfShadeRate_laiAtLimit_noLoss
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine selfShadeRate_laiAboveLimit_exponentialLoss(this)
+    ! A moss cohort whose LAI is well above the self-shading limit must lose the fraction
+    ! of its leaf that grows exponentially with the excess over the limit.
+    !
+    ! LAI 3.0 against a limit of 1.7 and a coefficient of 0.05 must give
+    ! exp(0.05 x 1.3) - 1, about 0.0672, to a relative tolerance of 1e-12. The arguments
+    ! are passed by position, so this also pins their order (LAI, limit, coefficient):
+    ! any other reading of the three gives a different rate.
+    class(TestMossSelfShading), intent(inout) :: this
+
+    real(r8) :: expected ! expected rate [1/day]
+    real(r8) :: rate     ! rate under test [1/day]
+
+    expected = exp(l_coef_test*(lai_above_limit - lai_lim_test)) - 1.0_r8
+    rate = MossSelfShadingTurnoverRate(lai_above_limit, lai_lim_test, l_coef_test)
+    @assertEqual(expected, rate, tolerance=rel_tol*expected, message="rate above the limit")
+
+  end subroutine selfShadeRate_laiAboveLimit_exponentialLoss
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine selfShadeRate_laiJustAboveLimit_positiveLoss(this)
+    ! A moss cohort whose LAI is just above the self-shading limit must lose a positive
+    ! fraction of its leaf: the loss starts at the limit, not some way above it.
+    !
+    ! LAI 1.7 + 1e-9 against a limit of 1.7 and a coefficient of 0.05 must give a rate
+    ! greater than 0. The exact value, about 5e-11, carries a large relative rounding
+    ! error from exp(x) - 1 at so small an x, so only its sign is asserted; the value
+    ! itself is pinned by the case well above the limit.
+    class(TestMossSelfShading), intent(inout) :: this
+
+    real(r8) :: lai  ! LAI just above the limit [m2 leaf/m2 crown]
+    real(r8) :: rate ! rate under test [1/day]
+
+    lai = lai_lim_test + lai_excess_tiny
+    rate = MossSelfShadingTurnoverRate(lai, lai_lim_test, l_coef_test)
+    @assertGreaterThan(rate, 0.0_r8, message="rate just above the limit")
+
+  end subroutine selfShadeRate_laiJustAboveLimit_positiveLoss
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine cohortCopy_mossSelfShade_copied(this)
+    ! Copying a moss cohort must carry its daily self-shading leaf loss and the LAI that
+    ! loss was computed from into the copy.
+    !
+    ! Source moss cohort with a self-shading leaf loss of 3.5e-6 kgC/plant/day and an LAI
+    ! of 2.9; the target is a moss cohort from the same factory, which starts both at
+    ! zero. After Copy, the target must hold the source's two values. The target is built
+    ! by the factory, not bare-allocated, because Copy first copies the PARTEH object into
+    ! the target's own.
+    class(TestMossSelfShading), intent(inout) :: this
+
+    call MakeMossCohort(this%cohort, this%moss_pft)
+    call MakeMossCohort(this%copy_target, this%moss_pft)
+    this%cohort%moss_selfshade_turnover = selfshade_turnover_copy
+    this%cohort%moss_selfshade_lai = selfshade_lai_copy
+
+    call this%cohort%Copy(this%copy_target)
+
+    @assertEqual(selfshade_turnover_copy, this%copy_target%moss_selfshade_turnover, message="self-shading leaf loss")
+    @assertEqual(selfshade_lai_copy, this%copy_target%moss_selfshade_lai, message="LAI the self-shading loss read")
+
+  end subroutine cohortCopy_mossSelfShade_copied
+
+end module test_MossSelfShading

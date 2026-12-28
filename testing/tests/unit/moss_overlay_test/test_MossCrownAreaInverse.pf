@@ -1,0 +1,176 @@
+module test_MossCrownAreaInverse
+  !
+  ! DESCRIPTION:
+  !   Tests FatesAllometryMod::carea_allom, forward and inverse, for a moss column whose
+  !   crown area does not grow with dbh: leaf allometry mode 2 (the uncapped two-parameter
+  !   power law, which goes through carea_2pwr), with d2bl2 + blca_expnt_diff = 0, so that
+  !   the crown-area-to-dbh exponent is zero. Each plant then covers a fixed footprint,
+  !   the crown-area coefficient, at every dbh, and crown area carries no information
+  !   about dbh: the inverse has to say so by returning fates_unset_r8, which cohort
+  !   fusion already treats as "fall back to another way of setting dbh". A mirror with a
+  !   nonzero exponent checks that the ordinary inverse is untouched.
+  !
+  !   The moss column of prt_params is overridden in memory; the file on disk is not
+  !   changed.
+  !
+  use FatesConstantsMod,     only : r8 => fates_r8
+  use FatesConstantsMod,     only : ifalse
+  use FatesConstantsMod,     only : fates_unset_r8
+  use FatesAllometryMod,     only : carea_allom
+  use PRTParametersMod,      only : prt_params
+  use MossOverlayFixtureMod, only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossCrownAreaInverse
+     integer :: moss_pft ! index of the moss column
+   contains
+     procedure :: setUp
+  end type TestMossCrownAreaInverse
+
+  ! Moss settings written over the moss column of prt_params in memory
+  integer,  parameter :: lmode_test = 2          ! fates_allom_lmode: uncapped power law, via carea_2pwr
+  real(r8), parameter :: d2bl2_test = 1.0_r8     ! fates_allom_d2bl2
+
+  ! Crown-area coefficient, written to both d2ca_coefficient_min and _max [m2 per plant].
+  ! With a zero exponent this is the whole crown area of one plant, at any dbh.
+  real(r8), parameter :: footprint = 0.005_r8
+
+  ! fates_allom_blca_expnt_diff values. zero_exponent_ediff cancels d2bl2_test, so the
+  ! crown-area-to-dbh exponent is exactly zero. half_exponent_ediff leaves an exponent of
+  ! 0.5, whose inverse is squaring, so a round trip is exact to rounding.
+  real(r8), parameter :: zero_exponent_ediff = -1.0_r8
+  real(r8), parameter :: half_exponent_ediff = -0.5_r8
+
+  ! Site spread [0-1]. Any value gives the footprint, since the min and max coefficients
+  ! are equal; 0.5 makes the blend of the two exact in floating point.
+  real(r8), parameter :: spread_test = 0.5_r8
+
+  ! Crown damage class of an undamaged plant
+  integer, parameter :: undamaged = 1
+
+  ! Number of plants in the cohort. Never one, because carea_allom divides crown area
+  ! by it on the way into the inverse and multiplies by it on the way out, and at one
+  ! neither step would be visible. Different in each test.
+  real(r8), parameter :: n_plants_inverse = 3.0_r8
+  real(r8), parameter :: n_plants_forward = 4.0_r8
+  real(r8), parameter :: n_plants_round_trip = 6.0_r8
+
+  ! Cohort crown area handed to the inverse [m2]. Any positive value: with a zero
+  ! exponent there is no dbh it corresponds to.
+  real(r8), parameter :: c_area_inverse = 0.01_r8
+
+  ! dbh the inverse is handed before it overwrites it [cm]. Distinct from fates_unset_r8
+  ! and from the round trip's starting dbh, so a routine that never wrote dbh cannot pass.
+  real(r8), parameter :: dbh_before_inverse = 1.5_r8
+
+  ! Two dbh values more than an order of magnitude apart [cm], for the forward call
+  real(r8), parameter :: dbh_small = 0.7_r8
+  real(r8), parameter :: dbh_large = 13.0_r8
+
+  ! Starting dbh of the round trip [cm]
+  real(r8), parameter :: dbh_round_trip = 3.7_r8
+
+  ! Relative tolerance on a crown area or a dbh. The quantities are a few roundings of
+  ! numbers of order one or smaller, so this is about four orders of magnitude above
+  ! double-precision machine epsilon (2.2e-16).
+  real(r8), parameter :: rel_tol = 1.0e-12_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossCrownAreaInverse), intent(inout) :: this
+
+    call InitMossOverlayGlobals()
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+
+    prt_params%allom_lmode(this%moss_pft) = lmode_test
+    prt_params%allom_d2bl2(this%moss_pft) = d2bl2_test
+    prt_params%allom_d2ca_coefficient_min(this%moss_pft) = footprint
+    prt_params%allom_d2ca_coefficient_max(this%moss_pft) = footprint
+    prt_params%allom_blca_expnt_diff(this%moss_pft) = zero_exponent_ediff
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine carea_inverse_zeroExponent_returnsUnset(this)
+    ! The crown-area inverse must report that dbh cannot be recovered, by returning
+    ! fates_unset_r8, when the crown-area-to-dbh exponent is zero.
+    !
+    ! Cohort crown area 0.01 m2 over 3 plants; any positive crown area and plant count
+    ! must give the same answer, because at a zero exponent every dbh has the same
+    ! crown area. dbh goes in as 1.5 cm so that a routine that left it alone fails.
+    class(TestMossCrownAreaInverse), intent(inout) :: this
+
+    real(r8) :: dbh    ! dbh, in and out [cm]
+    real(r8) :: c_area ! cohort crown area, in and out [m2]
+
+    dbh = dbh_before_inverse
+    c_area = c_area_inverse
+
+    call carea_allom(dbh, n_plants_inverse, spread_test, this%moss_pft, undamaged, c_area, inverse=.true.)
+
+    @assertEqual(fates_unset_r8, dbh, message="dbh from the inverse at a zero exponent")
+
+  end subroutine carea_inverse_zeroExponent_returnsUnset
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine carea_forward_zeroExponent_isFootprintAtAnyDbh(this)
+    ! The forward crown area must be the crown-area coefficient per plant, whatever the
+    ! dbh, when the crown-area-to-dbh exponent is zero.
+    !
+    ! 4 plants at dbh 0.7 cm and at dbh 13 cm, more than an order of magnitude apart;
+    ! both must give 4 x 0.005 m2.
+    class(TestMossCrownAreaInverse), intent(inout) :: this
+
+    real(r8) :: dbh      ! dbh handed to the forward call [cm]
+    real(r8) :: c_area   ! cohort crown area returned [m2]
+    real(r8) :: expected ! expected cohort crown area [m2]
+
+    expected = footprint*n_plants_forward
+
+    dbh = dbh_small
+    call carea_allom(dbh, n_plants_forward, spread_test, this%moss_pft, undamaged, c_area)
+    @assertEqual(expected, c_area, tolerance=rel_tol*expected, message="cohort crown area at the small dbh")
+
+    dbh = dbh_large
+    call carea_allom(dbh, n_plants_forward, spread_test, this%moss_pft, undamaged, c_area)
+    @assertEqual(expected, c_area, tolerance=rel_tol*expected, message="cohort crown area at the large dbh")
+
+  end subroutine carea_forward_zeroExponent_isFootprintAtAnyDbh
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine carea_inverse_nonzeroExponent_roundTrips(this)
+    ! The crown-area inverse must return the dbh the forward call started from when the
+    ! crown-area-to-dbh exponent is nonzero.
+    !
+    ! The same moss column as carea_inverse_zeroExponent_returnsUnset, except that
+    ! blca_expnt_diff is -0.5 rather than -1, leaving an exponent of 0.5. 6 plants,
+    ! starting dbh 3.7 cm. dbh is reset to 1.5 cm between the two calls, so the inverse
+    ! has to write it to pass.
+    class(TestMossCrownAreaInverse), intent(inout) :: this
+
+    real(r8) :: dbh    ! dbh, in and out [cm]
+    real(r8) :: c_area ! cohort crown area [m2]
+
+    prt_params%allom_blca_expnt_diff(this%moss_pft) = half_exponent_ediff
+
+    dbh = dbh_round_trip
+    call carea_allom(dbh, n_plants_round_trip, spread_test, this%moss_pft, undamaged, c_area)
+    dbh = dbh_before_inverse
+    call carea_allom(dbh, n_plants_round_trip, spread_test, this%moss_pft, undamaged, c_area, inverse=.true.)
+
+    @assertEqual(dbh_round_trip, dbh, tolerance=rel_tol*dbh_round_trip, message="dbh after forward then inverse")
+
+  end subroutine carea_inverse_nonzeroExponent_roundTrips
+
+end module test_MossCrownAreaInverse

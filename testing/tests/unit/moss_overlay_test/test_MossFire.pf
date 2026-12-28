@@ -1,0 +1,367 @@
+module test_MossFire
+  !
+  ! DESCRIPTION:
+  !   Tests how SPITFIRE treats moss plants caught in a fire. Fire kills a moss plant
+  !   outright rather than defoliating it: SFMainMod::CalculatePostFireMortality must give
+  !   a moss cohort in a burning patch a fire mortality equal to the fraction of the live
+  !   moss fuel class the fire consumed, and mark its whole crown as burned, while a grass
+  !   cohort in the same patch gets no fire mortality. The moss plants that survive keep
+  !   all of their leaf: EDPatchDynamicsMod::SurvivorLeafBurnFrac, the fraction of a
+  !   survivor's leaf a fire burns off, must be zero for a non-vascular PFT, the
+  !   crown fraction burned for a woody PFT, and the live-grass fraction burnt for any
+  !   other PFT.
+  !
+  !   Every fuel class gets its own nonzero burnt fraction (see SetFracBurnt), distinct
+  !   from every other and from the crown fraction burned passed to SurvivorLeafBurnFrac,
+  !   so that reading the wrong class, or handing one PFT's input to another, changes the
+  !   answer, and so that the zero expected for a moss survivor cannot come from an input
+  !   that happens to be zero.
+  !
+  !   The PFT indices and the eight fuel classes come from the moss parameter file through
+  !   InitMossOverlayGlobals. Nothing here overrides a parameter.
+  !
+  use FatesConstantsMod,      only : r8 => fates_r8
+  use FatesConstantsMod,      only : ifalse, itrue
+  use FatesConstantsMod,      only : leaves_on
+  use FatesCohortMod,         only : fates_cohort_type
+  use FatesPatchMod,          only : fates_patch_type
+  use EDTypesMod,             only : ed_site_type
+  use FatesFactoryMod,        only : CohortFactory
+  use FatesFactoryMod,        only : PatchFactory
+  use SFMainMod,              only : CalculatePostFireMortality
+  use EDPatchDynamicsMod,     only : SurvivorLeafBurnFrac
+  use FatesFuelClassesMod,    only : fuel_classes
+  use FatesInterfaceTypesMod, only : num_fuel_classes
+  use FatesInterfaceTypesMod, only : hlm_regeneration_model
+  use FatesInterfaceTypesMod, only : numpft
+  use FatesRadiationMemMod,   only : num_swb
+  use EDParamsMod,            only : nclmax
+  use PRTParametersMod,       only : prt_params
+  use MossOverlayFixtureMod,  only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossFire
+     type(fates_patch_type), pointer :: patch => null() ! burning patch holding a moss and a grass cohort
+     integer :: moss_pft                                ! index of the moss column
+     integer :: grass_pft                               ! index of the grass column used as the non-woody vascular PFT
+     integer :: woody_pft                               ! index of the woody column
+   contains
+     procedure :: setUp
+     procedure :: tearDown
+  end type TestMossFire
+
+  ! Number of fuel classes when the moss classes are present
+  integer, parameter :: n_fuel_classes_with_moss = 8
+
+  ! Burnt fractions of the two live fuel classes [0-1]. They differ from each other and
+  ! from every other class's (see SetFracBurnt), so a moss branch that reads the
+  ! live-grass class, or a grass branch that reads the live-moss class, gets a wrong
+  ! nonzero answer.
+  real(r8), parameter :: live_moss_frac_burnt = 0.3_r8
+  real(r8), parameter :: live_grass_frac_burnt = 0.6_r8
+
+  ! Crown fraction burned passed to SurvivorLeafBurnFrac [0-1]. Nonzero and distinct
+  ! from every fuel class's burnt fraction, so handing it to the wrong PFT is visible.
+  real(r8), parameter :: crown_frac_burned_in = 0.7_r8
+
+  ! Fire mortality and crown fraction burned each cohort carries into the call [0-1].
+  ! Deliberately stale, as if left from an earlier fire: none is the value the call must
+  ! produce, so an assertion can only pass if the call wrote the cohort's value. Nothing
+  ! else here reads them.
+  real(r8), parameter :: stale_moss_fire_mort = 0.8_r8
+  real(r8), parameter :: stale_moss_crown_burned = 0.5_r8
+  real(r8), parameter :: stale_grass_fire_mort = 0.85_r8
+  real(r8), parameter :: stale_grass_crown_burned = 0.55_r8
+
+  ! The patch's fire flag for a patch that burns today
+  integer, parameter :: patch_burns = 1
+
+  ! Patch age [yr] and area [m2], and the soil layer count the patch factory needs.
+  ! Nothing under test reads them.
+  real(r8), parameter :: patch_age = 10.0_r8
+  real(r8), parameter :: patch_area = 100.0_r8
+  integer, parameter :: n_soil = 4
+
+  ! Cohort sizes. Neither the moss nor the grass branch reads dbh or plant number; they
+  ! differ only so that the two cohorts are not interchangeable.
+  real(r8), parameter :: moss_dbh = 2.0_r8     ! [cm]
+  real(r8), parameter :: grass_dbh = 1.0_r8    ! [cm]
+  real(r8), parameter :: moss_n = 40.0_r8      ! [plants]
+  real(r8), parameter :: grass_n = 10.0_r8     ! [plants]
+
+  ! Tolerance for a burnt fraction copied through
+  real(r8), parameter :: tol = 1.0e-12_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossFire), intent(inout) :: this
+
+    call InitMossOverlayGlobals()
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+    this%grass_pft = findloc(prt_params%vascular(:) == itrue .and. prt_params%woody(:) == ifalse, .true., dim=1)
+    this%woody_pft = findloc(prt_params%woody(:), itrue, dim=1)
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine tearDown(this)
+    class(TestMossFire), intent(inout) :: this
+
+    if (associated(this%patch)) then
+       call this%patch%FreeMemory(hlm_regeneration_model, numpft)
+       deallocate(this%patch)
+    end if
+
+  end subroutine tearDown
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine SetFracBurnt(frac_burnt)
+    !
+    ! Fills a burnt fraction for every fuel class. Every class but the two live ones gets
+    ! 0.01*(i+1) for class index i, from 0.02 for twigs to 0.09 for dead moss; the live
+    ! classes then get live_moss_frac_burnt and live_grass_frac_burnt. Every entry is
+    ! nonzero and distinct from every other and from crown_frac_burned_in.
+    !
+    real(r8), intent(out) :: frac_burnt(:) ! [1:num_fuel_classes] burnt fraction of each fuel class [0-1]
+
+    integer :: i ! fuel class index
+
+    do i = 1, size(frac_burnt)
+       frac_burnt(i) = 0.01_r8 * real(i + 1, r8)
+    end do
+    frac_burnt(fuel_classes%live_moss()) = live_moss_frac_burnt
+    frac_burnt(fuel_classes%live_grass()) = live_grass_frac_burnt
+
+  end subroutine SetFracBurnt
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine BurnMossAndGrassPatch(this)
+    !
+    ! Builds a patch holding one moss and one grass cohort, each carrying the stale fire
+    ! mortality and crown fraction burned declared above, marks the patch as burning with
+    ! the burnt fractions SetFracBurnt gives, and runs CalculatePostFireMortality on a
+    ! site whose only patch it is.
+    !
+    class(TestMossFire), intent(inout) :: this
+
+    type(ed_site_type), target :: site         ! site holding only the patch
+    type(fates_cohort_type), pointer :: cohort ! the cohort being added
+    real(r8) :: can_lai(nclmax)                ! canopy-layer LAI the factory needs [m2/m2]
+
+    @assertEqual(n_fuel_classes_with_moss, num_fuel_classes, message="precondition: moss fuel classes present")
+    @assertTrue(this%moss_pft /= this%grass_pft, message="precondition: moss and grass columns differ")
+
+    can_lai(:) = 0.0_r8
+    call PatchFactory(this%patch, patch_age, patch_area, num_swb, numpft, n_soil)
+
+    allocate(cohort)
+    call CohortFactory(cohort, this%moss_pft, can_lai, dbh=moss_dbh, number=moss_n, &
+         status=leaves_on, canopy_trim=1.0_r8, patch_area=patch_area)
+    cohort%fire_mort = stale_moss_fire_mort
+    cohort%fraction_crown_burned = stale_moss_crown_burned
+    call this%patch%InsertCohort(cohort)
+
+    allocate(cohort)
+    call CohortFactory(cohort, this%grass_pft, can_lai, dbh=grass_dbh, number=grass_n, &
+         status=leaves_on, canopy_trim=1.0_r8, patch_area=patch_area)
+    cohort%fire_mort = stale_grass_fire_mort
+    cohort%fraction_crown_burned = stale_grass_crown_burned
+    call this%patch%InsertCohort(cohort)
+
+    this%patch%fire = patch_burns
+    call SetFracBurnt(this%patch%fuel%frac_burnt)
+
+    site%oldest_patch => this%patch
+    call CalculatePostFireMortality(site)
+
+  end subroutine BurnMossAndGrassPatch
+
+  ! ------------------------------------------------------------------------------------
+
+  function CohortOfPft(this, pft) result(found)
+    !
+    ! The patch's cohort of the given PFT, or null if it has none.
+    !
+    class(TestMossFire), intent(in) :: this
+    integer, intent(in) :: pft               ! PFT index
+    type(fates_cohort_type), pointer :: found ! the cohort of that PFT
+
+    type(fates_cohort_type), pointer :: cohort ! cohort being walked
+
+    found => null()
+    cohort => this%patch%shortest
+    do while (associated(cohort))
+       if (cohort%pft == pft) found => cohort
+       cohort => cohort%taller
+    end do
+
+  end function CohortOfPft
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine postFireMortality_mossInBurningPatch_diesAsLiveMossBurnt(this)
+    ! CalculatePostFireMortality must kill a moss cohort in a burning patch in
+    ! proportion to the live moss fuel the fire consumed.
+    !
+    ! The patch's live-moss burnt fraction is 0.3, and the live-grass one 0.6, so a moss
+    ! branch reading the grass class gives 0.6; the cohort carries a stale fire mortality
+    ! of 0.8 into the call. The grass cohort beside it is checked in
+    ! postFireMortality_grassInBurningPatch_noFireMortality, the crown fraction burned in
+    ! postFireMortality_mossInBurningPatch_wholeCrownBurned.
+    class(TestMossFire), intent(inout) :: this
+
+    type(fates_cohort_type), pointer :: moss ! the moss cohort
+
+    call BurnMossAndGrassPatch(this)
+    moss => CohortOfPft(this, this%moss_pft)
+    @assertTrue(associated(moss), message="precondition: patch holds the moss cohort")
+
+    @assertEqual(live_moss_frac_burnt, moss%fire_mort, tolerance=tol, message="moss fire mortality")
+
+  end subroutine postFireMortality_mossInBurningPatch_diesAsLiveMossBurnt
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine postFireMortality_mossInBurningPatch_wholeCrownBurned(this)
+    ! CalculatePostFireMortality must mark a moss cohort in a burning patch as having
+    ! its whole crown burned, since fire kills moss plants rather than defoliating them.
+    !
+    ! The same burning patch as postFireMortality_mossInBurningPatch_diesAsLiveMossBurnt;
+    ! the cohort carries a stale crown fraction burned of 0.5 into the call. Kept apart
+    ! from the fire-mortality test so that a wrong mortality cannot stop this assertion
+    ! from running.
+    class(TestMossFire), intent(inout) :: this
+
+    type(fates_cohort_type), pointer :: moss ! the moss cohort
+
+    call BurnMossAndGrassPatch(this)
+    moss => CohortOfPft(this, this%moss_pft)
+    @assertTrue(associated(moss), message="precondition: patch holds the moss cohort")
+
+    @assertEqual(1.0_r8, moss%fraction_crown_burned, message="moss crown fraction burned")
+
+  end subroutine postFireMortality_mossInBurningPatch_wholeCrownBurned
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine postFireMortality_grassInBurningPatch_noFireMortality(this)
+    ! CalculatePostFireMortality must give a grass cohort no fire mortality, even in a
+    ! burning patch where moss beside it is being killed.
+    !
+    ! The same burning patch as postFireMortality_mossInBurningPatch_diesAsLiveMossBurnt,
+    ! which pins the moss cohort; this pins the grass cohort, which carries a stale fire
+    ! mortality of 0.85 into the call, so the 0 expected must be written by the call. A
+    ! moss rule applied to every non-woody PFT would give it the live-moss 0.3. Its crown
+    ! fraction burned is pinned in postFireMortality_grassInBurningPatch_noCrownBurned.
+    class(TestMossFire), intent(inout) :: this
+
+    type(fates_cohort_type), pointer :: grass ! the grass cohort
+
+    call BurnMossAndGrassPatch(this)
+    grass => CohortOfPft(this, this%grass_pft)
+    @assertTrue(associated(grass), message="precondition: patch holds the grass cohort")
+
+    @assertEqual(0.0_r8, grass%fire_mort, message="grass fire mortality")
+
+  end subroutine postFireMortality_grassInBurningPatch_noFireMortality
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine postFireMortality_grassInBurningPatch_noCrownBurned(this)
+    ! CalculatePostFireMortality must leave a grass cohort with no crown burned, even in
+    ! a burning patch where moss beside it has its whole crown burned.
+    !
+    ! The same burning patch as postFireMortality_grassInBurningPatch_noFireMortality,
+    ! which pins the grass cohort's fire mortality; this pins its crown fraction burned,
+    ! which it carries into the call as a stale 0.55, so the 0 expected must be written
+    ! by the call. A moss rule marking every non-woody PFT's whole crown burned would give
+    ! it 1. Kept apart from the fire-mortality test so that a wrong mortality cannot stop
+    ! this assertion from running.
+    class(TestMossFire), intent(inout) :: this
+
+    type(fates_cohort_type), pointer :: grass ! the grass cohort
+
+    call BurnMossAndGrassPatch(this)
+    grass => CohortOfPft(this, this%grass_pft)
+    @assertTrue(associated(grass), message="precondition: patch holds the grass cohort")
+
+    @assertEqual(0.0_r8, grass%fraction_crown_burned, message="grass crown fraction burned")
+
+  end subroutine postFireMortality_grassInBurningPatch_noCrownBurned
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine survivorLeafBurnFrac_nonVascular_keepsAllLeaf(this)
+    ! SurvivorLeafBurnFrac must burn none of a moss survivor's leaf, since fire kills
+    ! moss plants instead of defoliating the ones it spares.
+    !
+    ! Live-moss burnt fraction 0.3, live-grass 0.6, crown fraction burned 0.7, every
+    ! other fuel class between 0.02 and 0.09: an answer that came from any input,
+    ! rather than from the rule, would be nonzero.
+    class(TestMossFire), intent(inout) :: this
+
+    real(r8) :: frac_burnt(n_fuel_classes_with_moss) ! [1:num_fuel_classes] burnt fraction of each fuel class [0-1]
+
+    @assertEqual(n_fuel_classes_with_moss, num_fuel_classes, message="precondition: moss fuel classes present")
+    call SetFracBurnt(frac_burnt)
+
+    @assertEqual(0.0_r8, SurvivorLeafBurnFrac(this%moss_pft, crown_frac_burned_in, frac_burnt), message="moss survivor leaf burn fraction")
+
+  end subroutine survivorLeafBurnFrac_nonVascular_keepsAllLeaf
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine survivorLeafBurnFrac_nonWoodyVascular_liveGrassFraction(this)
+    ! SurvivorLeafBurnFrac must burn the live-grass burnt fraction of a grass
+    ! survivor's leaf.
+    !
+    ! The inputs of survivorLeafBurnFrac_nonVascular_keepsAllLeaf, for the grass column:
+    ! the expected 0.6 differs from the live-moss 0.3, from the crown fraction burned
+    ! 0.7, from every other class's fraction, and from the moss survivor's 0.
+    class(TestMossFire), intent(inout) :: this
+
+    real(r8) :: frac_burnt(n_fuel_classes_with_moss) ! [1:num_fuel_classes] burnt fraction of each fuel class [0-1]
+
+    @assertEqual(n_fuel_classes_with_moss, num_fuel_classes, message="precondition: moss fuel classes present")
+    call SetFracBurnt(frac_burnt)
+
+    @assertEqual(live_grass_frac_burnt, SurvivorLeafBurnFrac(this%grass_pft, crown_frac_burned_in, frac_burnt), tolerance=tol, message="grass survivor leaf burn fraction")
+
+  end subroutine survivorLeafBurnFrac_nonWoodyVascular_liveGrassFraction
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine survivorLeafBurnFrac_woody_crownFractionBurned(this)
+    ! SurvivorLeafBurnFrac must burn the fraction of a woody survivor's leaf that its
+    ! crown lost to the fire.
+    !
+    ! The inputs of survivorLeafBurnFrac_nonVascular_keepsAllLeaf, for a woody column:
+    ! the expected 0.7 differs from every fuel class's burnt fraction, including the
+    ! live-grass 0.6 a woody plant would get if treated as a grass.
+    class(TestMossFire), intent(inout) :: this
+
+    real(r8) :: frac_burnt(n_fuel_classes_with_moss) ! [1:num_fuel_classes] burnt fraction of each fuel class [0-1]
+
+    @assertEqual(n_fuel_classes_with_moss, num_fuel_classes, message="precondition: moss fuel classes present")
+    call SetFracBurnt(frac_burnt)
+
+    @assertEqual(crown_frac_burned_in, SurvivorLeafBurnFrac(this%woody_pft, crown_frac_burned_in, frac_burnt), tolerance=tol, message="woody survivor leaf burn fraction")
+
+  end subroutine survivorLeafBurnFrac_woody_crownFractionBurned
+
+end module test_MossFire

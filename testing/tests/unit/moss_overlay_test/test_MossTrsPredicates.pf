@@ -1,0 +1,257 @@
+module test_MossTrsPredicates
+  !
+  ! DESCRIPTION:
+  !   Tests FatesAllometryMod's is_trs_tree and is_trs_nontree, which decide whether the
+  !   tree recruitment scheme (TRS) treats a PFT as a tree or as a non-tree. A vascular
+  !   PFT is a tree if its dbh at maximum height is above min_max_dbh_for_trees and a
+  !   non-tree if it is below; at exactly the threshold it is neither. A non-vascular PFT
+  !   is always a non-tree and never a tree, whatever its dbh at maximum height, because
+  !   under the moss overlay its dbh is the mat height rather than a stem diameter.
+  !
+  !   Each test writes fates_allom_dbh_maxheight on one column and calls one predicate
+  !   on that column. The non-vascular column is the moss column. The vascular column is
+  !   the first vascular, non-woody column of the moss parameter file (arctic C3 grass),
+  !   not a tree or shrub column: an implementation that keyed on woodiness instead of
+  !   vascularity would give the right answer on every woody column, and would turn the
+  !   vascular grasses, which the TRS treats as trees when their dbh at maximum height
+  !   is above the threshold, into non-trees. Only a vascular, non-woody column tells
+  !   the two apart.
+  !
+  use FatesConstantsMod,     only : r8 => fates_r8
+  use FatesConstantsMod,     only : ifalse, itrue
+  use FatesConstantsMod,     only : min_max_dbh_for_trees
+  use FatesAllometryMod,     only : is_trs_tree
+  use FatesAllometryMod,     only : is_trs_nontree
+  use PRTParametersMod,      only : prt_params
+  use MossOverlayFixtureMod, only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossTrsPredicates
+     integer :: moss_pft  ! index of the moss (non-vascular) column
+     integer :: grass_pft ! index of the vascular, non-woody column
+   contains
+     procedure :: setUp
+  end type TestMossTrsPredicates
+
+  ! Values of fates_allom_dbh_maxheight the tests write [cm]: one below the TRS tree
+  ! threshold, the threshold itself, and one above it. Both comparisons with the
+  ! threshold are strict, so the middle value is where a non-strict comparison shows.
+  real(r8), parameter :: dbh_max_below = 10.0_r8
+  real(r8), parameter :: dbh_max_at = min_max_dbh_for_trees
+  real(r8), parameter :: dbh_max_above = 20.0_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    ! The predicates read only prt_params%vascular and prt_params%allom_dbh_maxheight.
+    ! InitMossOverlayGlobals restores prt_params from its snapshot of the file on every
+    ! call, and each test writes the dbh at maximum height it needs, so there are no
+    ! other overrides to write here.
+    call InitMossOverlayGlobals()
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+    this%grass_pft = findloc(prt_params%vascular(:) == itrue .and. prt_params%woody(:) == ifalse, .true., dim=1)
+
+    @assertTrue(this%moss_pft > 0, message="precondition: parameter file has a non-vascular PFT")
+    @assertTrue(this%grass_pft > 0, message="precondition: parameter file has a vascular, non-woody PFT")
+    @assertLessThan(dbh_max_below, min_max_dbh_for_trees, message="precondition: dbh_max_below is below the threshold")
+    @assertGreaterThan(dbh_max_above, min_max_dbh_for_trees, message="precondition: dbh_max_above is above the threshold")
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsTree_vascularBelowThreshold_false(this)
+    ! A vascular PFT that cannot grow big enough to count as a tree must not be a TRS
+    ! tree.
+    !
+    ! Grass column, dbh at maximum height 10 cm, below the 15 cm threshold.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%grass_pft) = dbh_max_below
+    @assertFalse(is_trs_tree(this%grass_pft))
+
+  end subroutine test_isTrsTree_vascularBelowThreshold_false
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsTree_vascularAtThreshold_false(this)
+    ! A vascular PFT whose dbh at maximum height equals the threshold must not be a TRS
+    ! tree, because the tree comparison is strict.
+    !
+    ! Grass column, dbh at maximum height exactly min_max_dbh_for_trees. Such a PFT is
+    ! neither a tree nor a non-tree; test_isTrsNontree_vascularAtThreshold_false pins the
+    ! other half.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%grass_pft) = dbh_max_at
+    @assertFalse(is_trs_tree(this%grass_pft))
+
+  end subroutine test_isTrsTree_vascularAtThreshold_false
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsTree_vascularAboveThreshold_true(this)
+    ! A vascular PFT that can grow bigger than the tree threshold must be a TRS tree,
+    ! even if it is not woody.
+    !
+    ! Grass column, dbh at maximum height 20 cm, above the 15 cm threshold. The column is
+    ! non-woody on purpose; see the module description.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%grass_pft) = dbh_max_above
+    @assertTrue(is_trs_tree(this%grass_pft))
+
+  end subroutine test_isTrsTree_vascularAboveThreshold_true
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsTree_nonvascularBelowThreshold_false(this)
+    ! A non-vascular PFT must never be a TRS tree, here with a dbh at maximum height that
+    ! would not make even a vascular PFT one.
+    !
+    ! Moss column, dbh at maximum height 10 cm, below the 15 cm threshold.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%moss_pft) = dbh_max_below
+    @assertFalse(is_trs_tree(this%moss_pft))
+
+  end subroutine test_isTrsTree_nonvascularBelowThreshold_false
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsTree_nonvascularAtThreshold_false(this)
+    ! A non-vascular PFT must never be a TRS tree, here with a dbh at maximum height equal
+    ! to the threshold.
+    !
+    ! Moss column, dbh at maximum height exactly min_max_dbh_for_trees.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%moss_pft) = dbh_max_at
+    @assertFalse(is_trs_tree(this%moss_pft))
+
+  end subroutine test_isTrsTree_nonvascularAtThreshold_false
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsTree_nonvascularAboveThreshold_false(this)
+    ! A non-vascular PFT must not be a TRS tree even when its dbh at maximum height is
+    ! above the threshold, because its dbh is mat height, not a stem diameter.
+    !
+    ! Moss column, dbh at maximum height 20 cm, above the 15 cm threshold: the moss
+    ! parameter file's own value, at which a test of size alone calls moss a tree.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%moss_pft) = dbh_max_above
+    @assertFalse(is_trs_tree(this%moss_pft))
+
+  end subroutine test_isTrsTree_nonvascularAboveThreshold_false
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsNontree_vascularBelowThreshold_true(this)
+    ! A vascular PFT that cannot grow big enough to count as a tree must be a TRS
+    ! non-tree.
+    !
+    ! Grass column, dbh at maximum height 10 cm, below the 15 cm threshold.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%grass_pft) = dbh_max_below
+    @assertTrue(is_trs_nontree(this%grass_pft))
+
+  end subroutine test_isTrsNontree_vascularBelowThreshold_true
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsNontree_vascularAtThreshold_false(this)
+    ! A vascular PFT whose dbh at maximum height equals the threshold must not be a TRS
+    ! non-tree, because the non-tree comparison is strict.
+    !
+    ! Grass column, dbh at maximum height exactly min_max_dbh_for_trees. Such a PFT is
+    ! neither a tree nor a non-tree; test_isTrsTree_vascularAtThreshold_false pins the
+    ! other half. Being non-woody must not make it a non-tree.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%grass_pft) = dbh_max_at
+    @assertFalse(is_trs_nontree(this%grass_pft))
+
+  end subroutine test_isTrsNontree_vascularAtThreshold_false
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsNontree_vascularAboveThreshold_false(this)
+    ! A vascular PFT that can grow bigger than the tree threshold must not be a TRS
+    ! non-tree, even if it is not woody.
+    !
+    ! Grass column, dbh at maximum height 20 cm, above the 15 cm threshold. The column is
+    ! non-woody on purpose; see the module description.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%grass_pft) = dbh_max_above
+    @assertFalse(is_trs_nontree(this%grass_pft))
+
+  end subroutine test_isTrsNontree_vascularAboveThreshold_false
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsNontree_nonvascularBelowThreshold_true(this)
+    ! A non-vascular PFT must always be a TRS non-tree, here with a dbh at maximum height
+    ! that would make even a vascular PFT one.
+    !
+    ! Moss column, dbh at maximum height 10 cm, below the 15 cm threshold.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%moss_pft) = dbh_max_below
+    @assertTrue(is_trs_nontree(this%moss_pft))
+
+  end subroutine test_isTrsNontree_nonvascularBelowThreshold_true
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsNontree_nonvascularAtThreshold_true(this)
+    ! A non-vascular PFT must be a TRS non-tree even when its dbh at maximum height equals
+    ! the threshold, where a vascular PFT is neither.
+    !
+    ! Moss column, dbh at maximum height exactly min_max_dbh_for_trees. A size test alone
+    ! would leave moss in neither branch here, and the TRS reproductive allocation would
+    ! abort as an unknown seed allocation.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%moss_pft) = dbh_max_at
+    @assertTrue(is_trs_nontree(this%moss_pft))
+
+  end subroutine test_isTrsNontree_nonvascularAtThreshold_true
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine test_isTrsNontree_nonvascularAboveThreshold_true(this)
+    ! A non-vascular PFT must be a TRS non-tree even when its dbh at maximum height is
+    ! above the threshold, because its dbh is mat height, not a stem diameter.
+    !
+    ! Moss column, dbh at maximum height 20 cm, above the 15 cm threshold: the moss
+    ! parameter file's own value, at which a test of size alone calls moss a tree.
+    class(TestMossTrsPredicates), intent(inout) :: this
+
+    prt_params%allom_dbh_maxheight(this%moss_pft) = dbh_max_above
+    @assertTrue(is_trs_nontree(this%moss_pft))
+
+  end subroutine test_isTrsNontree_nonvascularAboveThreshold_true
+
+end module test_MossTrsPredicates

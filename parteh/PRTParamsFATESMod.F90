@@ -5,6 +5,7 @@ module PRTInitParamsFatesMod
 
   use FatesConstantsMod, only : r8 => fates_r8
   use FatesConstantsMod, only : itrue
+  use FatesConstantsMod, only : ifalse
   use FatesConstantsMod, only : nearzero
   use FatesConstantsMod, only : years_per_day
   use FatesInterfaceTypesMod, only : hlm_parteh_mode
@@ -32,8 +33,12 @@ module PRTInitParamsFatesMod
   use FatesAllometryMod  , only : carea_allom
   use FatesAllometryMod  , only : CheckIntegratedAllometries
   use FatesAllometryMod, only : set_root_fraction
+  use FatesAllometryMod, only : jackson_beta_profile_type
+  use FatesAllometryMod, only : exponential_1p_profile_type
+  use FatesAllometryMod, only : exponential_2p_profile_type
+  use FatesAllometryMod, only : top_layer_profile_type
   use PRTGenericMod, only : StorageNutrientTarget
-  use EDTypesMod,          only : init_recruit_trim
+  use EDTypesMod,          only : recruit_canopy_trim
   use FatesConstantsMod,   only : ievergreen
   use FatesConstantsMod,   only : isemi_stress_decid
   use JSONParameterUtilsMod,only : params_type,param_type
@@ -160,6 +165,10 @@ contains
     allocate(prt_params%woody(num_pft))
     prt_params%woody(:) = param_p%i_data_1d(:)
     
+    param_p => pstruct%GetParamFromName('fates_vascular')
+    allocate(prt_params%vascular(num_pft))
+    prt_params%vascular(:) = param_p%i_data_1d(:)
+
     param_p => pstruct%GetParamFromName('fates_wood_density')
     allocate(prt_params%wood_density(num_pft))
     prt_params%wood_density(:) = param_p%r_data_1d(:)
@@ -509,6 +518,7 @@ contains
         write(fates_log(),fmt0) 'stoich_phos = ',prt_params%phos_stoich_p1
         write(fates_log(),fmt0) 'alloc_organ_priority = ',prt_params%alloc_priority
         write(fates_log(),fmt0) 'woody = ',prt_params%woody
+        write(fates_log(),fmti) 'vascular = ',prt_params%vascular
         write(fates_log(),fmt0) 'roota_par = ',prt_params%fnrt_prof_a
         write(fates_log(),fmt0) 'rootb_par = ',prt_params%fnrt_prof_b
         write(fates_log(),fmt0) 'fnrt_prof_mode = ',prt_params%fnrt_prof_mode
@@ -561,6 +571,9 @@ contains
      ! Examples:
      ! A woody plant cannot have a structural biomass allometry intercept of 0, and a 
      ! non-woody plant (grass) can't have a non-zero intercept...
+     !
+     ! Note: the fates_vascular/fates_woody consistency check lives in
+     ! EDPftvarcon:FatesCheckParams, which is where hlm_use_moss is in scope.
      ! -----------------------------------------------------------------------------------
 
 
@@ -581,6 +594,7 @@ contains
                                 !    the run.
      real(r8) :: height_crit    ! Critical height where crown depth equals height
      real(r8) :: height_max     ! Maximum height attainable by PFT.
+     real(r8) :: recruit_dbh    ! dbh of a new recruit of a non-vascular (moss) PFT [cm]
 
 
 
@@ -818,6 +832,31 @@ contains
            ! -------------------------------------------------------------------------------
            is_hmode_fine = .false.
         end if
+
+        ! Check that the fine root profile mode is one that FATES implements.
+        ! Without this check the only rejection is set_root_fraction's case default,
+        ! which does not fire until the first dynamics call and names neither the
+        ! PFT nor the offending value.
+        ! ----------------------------------------------------------------------------------
+        select_fnrt_prof_check: select case (nint(prt_params%fnrt_prof_mode(ipft)))
+        case (jackson_beta_profile_type, exponential_1p_profile_type, &
+              exponential_2p_profile_type, top_layer_profile_type)
+           ! These are the modes set_root_fraction knows how to build.
+        case default
+           write(fates_log(),*) "---~---"
+           write(fates_log(),*) " Unknown fine root profile mode."
+           write(fates_log(),*) ' PFT index:      ',ipft
+           write(fates_log(),*) ' fnrt_prof_mode: ',prt_params%fnrt_prof_mode(ipft)
+           write(fates_log(),*) " Parameter ""fnrt_prof_mode"" must be one of:"
+           write(fates_log(),*) '   ',jackson_beta_profile_type,  ' (Jackson beta)'
+           write(fates_log(),*) '   ',exponential_1p_profile_type,' (1 parameter exponential)'
+           write(fates_log(),*) '   ',exponential_2p_profile_type,' (2 parameter exponential)'
+           write(fates_log(),*) '   ',top_layer_profile_type,     ' (entire profile in the top soil layer)'
+           write(fates_log(),*) "---~---"
+           write(fates_log(),*) ''
+           write(fates_log(),*) ''
+           nerror = nerror + 1
+        end select select_fnrt_prof_check
 
         ! Make sure that the crown depth does not exceed plant height.
         ! ----------------------------------------------------------------------------------
@@ -1305,6 +1344,32 @@ contains
         call endrun(msg=errMsg(sourcefile, __LINE__))
      end if
 
+     ! A moss cohort's dbh is mat height, so a moss PFT's reproduction threshold is a mat
+     ! height. A threshold at or above the dbh of a new recruit would leave the recruit
+     ! immature, so its reproductive allocation would be fates_recruit_seed_alloc alone, without
+     ! fates_recruit_seed_alloc_mature, until it outgrew the threshold; with fates_recruit_seed_alloc at 0,
+     ! as moss uses, it would not reproduce at all. The recruit dbh comes from h2d_allom rather than from 100 times the
+     ! recruit height so that this check stays right if the moss height allometry changes.
+     ! This check runs after the error-count abort above and stops at once, so that the counted errors are
+     ! reported first. FatesCheckParams, which runs before this routine, has already required a non-vascular
+     ! PFT's height allometry to be mode 3 with fates_allom_d2h1 = 0.01 and fates_allom_d2h2 = 1, so the
+     ! recruit dbh here is 100 times the recruit height.
+     do ipft = 1,npft
+        if ( prt_params%vascular(ipft) /= ifalse ) cycle
+        call h2d_allom(EDPftvarcon_inst%hgt_min(ipft), ipft, recruit_dbh)
+        if ( .not. prt_params%dbh_repro_threshold(ipft) < recruit_dbh ) then
+           write(fates_log(),*) 'Non-vascular (moss) PFTs require fates_recruit_seed_dbh_repro_threshold'
+           write(fates_log(),*) 'below the dbh of a new recruit (the mat height, in cm, of a recruit of'
+           write(fates_log(),*) 'height fates_recruit_height_min), or a new recruit would be immature and get none of'
+           write(fates_log(),*) 'fates_recruit_seed_alloc_mature until it outgrew the threshold.'
+           write(fates_log(),*) 'pft number: ',ipft
+           write(fates_log(),*) 'fates_recruit_seed_dbh_repro_threshold: ',prt_params%dbh_repro_threshold(ipft),' [cm]'
+           write(fates_log(),*) 'recruit dbh: ',recruit_dbh,' [cm]'
+           call endrun(msg='Non-vascular (moss) PFTs require fates_recruit_seed_dbh_repro_threshold below the recruit dbh', &
+                additional_msg=errMsg(sourcefile, __LINE__))
+        end if
+     end do
+
      return
    end subroutine PRTCheckParams
 
@@ -1345,13 +1410,13 @@ contains
 
      ! For all tissues, assume tissues of new recruits will be fully flushed.
      call h2d_allom(EDPftvarcon_inst%hgt_min(ft),ft,dbh)
-     call bleaf(dbh,ft,not_damaged,init_recruit_trim, 1.0_r8, c_leaf)
-     call bfineroot(dbh,ft,init_recruit_trim,l2fr, 1.0_r8,c_fnrt)
-     call bsap_allom(dbh,ft,not_damaged,init_recruit_trim, 1.0_r8,a_sapw, c_sapw)
+     call bleaf(dbh,ft,not_damaged,recruit_canopy_trim(ft), 1.0_r8, c_leaf)
+     call bfineroot(dbh,ft,recruit_canopy_trim(ft),l2fr, 1.0_r8,c_fnrt)
+     call bsap_allom(dbh,ft,not_damaged,recruit_canopy_trim(ft), 1.0_r8,a_sapw, c_sapw)
      call bagw_allom(dbh,ft,not_damaged, 1.0_r8,c_agw)
      call bbgw_allom(dbh,ft, 1.0_r8,c_bgw)
      call bdead_allom(c_agw,c_bgw,c_sapw,ft,c_struct)
-     call bstore_allom(dbh,ft,not_damaged,init_recruit_trim,c_store)
+     call bstore_allom(dbh,ft,not_damaged,recruit_canopy_trim(ft),c_store)
 
      ! Total carbon in a newly recruited plant
      c_total = c_leaf + c_fnrt + c_sapw + c_struct + c_store

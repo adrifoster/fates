@@ -1,0 +1,733 @@
+module test_MossStressTurnover
+  !
+  ! DESCRIPTION:
+  !   Tests moss leaf loss under prolonged carbon stress. A moss cohort counts the
+  !   consecutive days its NPP has been at or below zero (FatesMossGrowthMod's
+  !   MossStressDays) and loses a daily fraction of its leaf that depends on that count
+  !   (MossStressTurnoverRate): zero up to an onset day, rising linearly to a peak rate on
+  !   a peak day, falling linearly back to zero on an end day, and zero after it. The
+  !   fraction reaches PARTEH through PRTMaintTurnover's optional extra_leaf_turnover
+  !   argument, which adds it to the leaf longevity fraction and, when present, never
+  !   takes leaf below FatesConstantsMod's moss_leaf_floor. Two fused moss cohorts keep
+  !   the count of the one holding more leaf carbon (MossFusedDcum), and a copied cohort
+  !   carries the count and the two daily leaf-loss diagnostics with it.
+  !
+  !   The rate is tested with onset, peak, and end days and a peak rate that are not the
+  !   model defaults, and whose rise and fall last different numbers of days, so that the
+  !   two slopes differ. The turnover tests overwrite the moss leaf longevity in memory
+  !   with values that differ between canopy and understory.
+  !
+  use FatesConstantsMod,      only : r8 => fates_r8
+  use FatesConstantsMod,      only : ifalse
+  use FatesConstantsMod,      only : ievergreen
+  use FatesConstantsMod,      only : leaves_on
+  use FatesConstantsMod,      only : moss_leaf_floor
+  use FatesCohortMod,         only : fates_cohort_type
+  use FatesFactoryMod,        only : CohortFactory
+  use FatesMossGrowthMod,     only : MossStressDays
+  use FatesMossGrowthMod,     only : MossStressTurnoverRate
+  use FatesMossGrowthMod,     only : MossFusedDcum
+  use PRTLossFluxesMod,       only : PRTMaintTurnover
+  use FatesInterfaceTypesMod, only : hlm_use_planthydro
+  use FatesInterfaceTypesMod, only : hlm_use_sp
+  use FatesInterfaceTypesMod, only : nleafage
+  use EDParamsMod,            only : nclmax
+  use PRTParametersMod,       only : prt_params
+  use PRTGenericMod,          only : SetState
+  use PRTGenericMod,          only : carbon12_element
+  use PRTGenericMod,          only : leaf_organ
+  use PRTGenericMod,          only : fnrt_organ
+  use PRTGenericMod,          only : sapw_organ
+  use PRTGenericMod,          only : store_organ
+  use PRTGenericMod,          only : struct_organ
+  use PRTGenericMod,          only : repro_organ
+  use MossOverlayFixtureMod,  only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossStressTurnover
+     type(fates_cohort_type), pointer :: cohort => null()      ! the cohort under test
+     type(fates_cohort_type), pointer :: copy_target => null() ! the cohort Copy writes into
+     integer :: moss_pft                                       ! index of the moss column
+   contains
+     procedure :: setUp
+     procedure :: tearDown
+  end type TestMossStressTurnover
+
+  ! Stress-day count the counter tests start from [days]. Neither zero nor one, so that
+  ! a counter that restarted, or that returned its input unchanged, would show.
+  real(r8), parameter :: d_cum_start = 7.0_r8
+
+  ! An NPP just below zero [kgC/plant/day]
+  real(r8), parameter :: npp_slightly_negative = -1.0e-9_r8
+
+  ! An ordinary positive NPP [kgC/plant/day], for the reset alongside the smallest one
+  real(r8), parameter :: npp_positive = 2.0e-6_r8
+
+  ! Rate parameters: onset, peak, and end days [days] and peak rate [1/day]. The rise
+  ! lasts 20 days and the fall 60, so the rise slope is three times the fall slope.
+  real(r8), parameter :: d0_test = 10.0_r8
+  real(r8), parameter :: dm_test = 30.0_r8
+  real(r8), parameter :: df_test = 90.0_r8
+  real(r8), parameter :: k_l_max_test = 0.02_r8
+
+  ! Days past the end day for the long-after-end case [days]
+  real(r8), parameter :: days_after_end = 100.0_r8
+
+  ! Moss leaf longevity written over the moss column [yr]. Neither is the parameter
+  ! file's value, and they differ from each other, so that a turnover that read the
+  ! understory longevity for a canopy cohort would show.
+  real(r8), parameter :: leaf_long_canopy_test = 1.25_r8
+  real(r8), parameter :: leaf_long_ustory_test = 4.0_r8
+
+  ! Canopy layer of the understory case: any layer below the top reads the understory
+  ! leaf longevity
+  integer, parameter :: understory_layer = 2
+
+  ! Days per year, for the expected longevity fraction 1/(leaf_long*days_per_year)
+  real(r8), parameter :: days_per_year = 365.0_r8
+
+  ! Moss cohort dbh [cm]; the turnover tests set the pools by hand, so this only has to
+  ! be a size the cohort factory can build
+  real(r8), parameter :: dbh_moss = 2.0_r8
+
+  ! Leaf and reproduction carbon of the turnover tests' moss cohort [kgC]. Reproduction
+  ! is non-zero and differs from leaf. Its own turnover fraction is zero, and is set
+  ! after any other organ's, so it shows extra turnover applied to it directly but not
+  ! extra turnover added to every organ's fraction; the pools below cover that.
+  real(r8), parameter :: leaf_moss = 4.0e-4_r8
+  real(r8), parameter :: repro_moss = 1.5e-4_r8
+
+  ! Fine-root, sapwood, storage, and structural carbon [kgC] that
+  ! maintTurnover_extraLeafTurnover_addsToLongevity gives the moss cohort; every other
+  ! turnover test holds these pools at zero. Each differs from every other pool, so that
+  ! extra turnover applied to any one of them would show in that pool alone.
+  real(r8), parameter :: fnrt_moss = 2.0e-4_r8
+  real(r8), parameter :: sapw_moss = 3.0e-5_r8
+  real(r8), parameter :: store_moss = 6.0e-5_r8
+  real(r8), parameter :: struct_moss = 9.0e-5_r8
+
+  ! Moss branch and fine-root longevity written over the moss column [yr], so that each
+  ! of the pools above has a known, non-zero turnover fraction of its own: 1/(longevity
+  ! x days_per_year), branch longevity for sapwood, storage, and structure. They differ
+  ! from each other and from the leaf longevities.
+  real(r8), parameter :: branch_long_test = 6.0_r8
+  real(r8), parameter :: root_long_test = 2.5_r8
+
+  ! Extra daily leaf fraction passed to PRTMaintTurnover in the ordinary case [1/day]
+  real(r8), parameter :: extra_fraction = 0.01_r8
+
+  ! Extra daily leaf fraction larger than one [1/day]: without a cap, it would remove
+  ! more leaf than there is
+  real(r8), parameter :: extra_fraction_above_one = 2.0_r8
+
+  ! Leaf just above moss_leaf_floor, as a multiple of the floor. One day's longevity
+  ! fraction at leaf_long_canopy_test is more than 0.1%, so longevity alone takes this
+  ! leaf below the floor.
+  real(r8), parameter :: near_floor_multiple = 1.001_r8
+
+  ! Leaf already below moss_leaf_floor, as a fraction of the floor. Deliberately
+  ! unphysical: a cohort whose leaf is below the floor is culled as carbon-starved the
+  ! day it gets there. The case pins that turnover with the extra argument never
+  ! raises leaf to the floor and never writes a negative turnover.
+  real(r8), parameter :: below_floor_fraction = 0.5_r8
+
+  ! Fusion parents' stress-day counts [days] and the two leaf carbon masses
+  ! (n x per-plant leaf) [kgC] swapped between them
+  real(r8), parameter :: d_cum_parent1 = 12.0_r8
+  real(r8), parameter :: d_cum_parent2 = 47.0_r8
+  real(r8), parameter :: leafc_smaller = 3.0e-4_r8
+  real(r8), parameter :: leafc_larger = 7.0e-4_r8
+  real(r8), parameter :: leafc_equal = 5.0e-4_r8
+
+  ! Values the Copy test gives the source cohort; all three differ from each other and
+  ! from the target's starting zeros
+  real(r8), parameter :: d_cum_copy = 37.0_r8                  ! [days]
+  real(r8), parameter :: stress_turnover_copy = 2.5e-6_r8      ! [kgC/plant/day]
+  real(r8), parameter :: longevity_turnover_copy = 7.0e-7_r8   ! [kgC/plant/day]
+
+  ! Relative tolerance on rates and pools, each a few roundings of numbers of their own
+  ! order: about four orders of magnitude above double-precision machine epsilon
+  real(r8), parameter :: rel_tol = 1.0e-12_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    this%cohort => null()
+    this%copy_target => null()
+
+    call InitMossOverlayGlobals()
+
+    hlm_use_planthydro = ifalse
+    hlm_use_sp = ifalse
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+
+    prt_params%phen_leaf_habit(this%moss_pft) = ievergreen
+    prt_params%leaf_long(this%moss_pft, :) = leaf_long_canopy_test
+    prt_params%leaf_long_ustory(this%moss_pft, :) = leaf_long_ustory_test
+    prt_params%branch_long(this%moss_pft) = branch_long_test
+    prt_params%root_long(this%moss_pft) = root_long_test
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine tearDown(this)
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    if (associated(this%cohort)) then
+       call this%cohort%FreeMemory()
+       deallocate(this%cohort)
+    end if
+    if (associated(this%copy_target)) then
+       call this%copy_target%FreeMemory()
+       deallocate(this%copy_target)
+    end if
+
+  end subroutine tearDown
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine MakeMossCohort(cohort, pft)
+    !
+    ! Builds a one-plant, untrimmed moss cohort at dbh_moss in the top canopy layer with
+    ! leaves on, through the cohort factory.
+    !
+    type(fates_cohort_type), pointer, intent(inout) :: cohort ! the cohort to build
+    integer, intent(in) :: pft                                ! moss PFT index
+
+    real(r8) :: can_lai(nclmax) ! canopy-layer LAI the factory needs [m2/m2]
+
+    can_lai(:) = 0.0_r8
+    allocate(cohort)
+    call CohortFactory(cohort, pft, can_lai, dbh=dbh_moss, number=1.0_r8, &
+         status=leaves_on, canopy_trim=1.0_r8, canopy_layer=1)
+
+  end subroutine MakeMossCohort
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine MakeMossWithPools(this, leaf)
+    !
+    ! Builds the moss cohort and sets its leaf, all in the first leaf age class, its
+    ! reproduction to repro_moss, and every other pool to zero, then zeroes the rates so
+    ! that the turnover slots hold only what the call under test writes.
+    !
+    class(TestMossStressTurnover), intent(inout) :: this
+    real(r8), intent(in) :: leaf ! leaf carbon [kgC]
+
+    integer :: iage ! leaf age class
+
+    call MakeMossCohort(this%cohort, this%moss_pft)
+    call SetState(this%cohort%prt, leaf_organ, carbon12_element, leaf, 1)
+    do iage = 2, nleafage
+       call SetState(this%cohort%prt, leaf_organ, carbon12_element, 0.0_r8, iage)
+    end do
+    call SetState(this%cohort%prt, fnrt_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, sapw_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, store_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, struct_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, repro_organ, carbon12_element, repro_moss)
+    call this%cohort%prt%ZeroRates()
+
+  end subroutine MakeMossWithPools
+
+  ! ------------------------------------------------------------------------------------
+
+  function LongevityFraction() result(fraction)
+    !
+    ! One day's leaf longevity fraction for a top-canopy moss cohort [1/day]
+    !
+    real(r8) :: fraction
+
+    fraction = 1.0_r8/(leaf_long_canopy_test*days_per_year)
+
+  end function LongevityFraction
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine stressDays_zeroNpp_increments(this)
+    ! A day of NPP exactly zero must count as a stress day.
+    !
+    ! From a count of 7 days, NPP 0 must give 8. Snow-covered moss has NPP of exactly
+    ! zero, so a strict "NPP < 0" test would miss those days.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: expected ! expected count [days]
+
+    expected = d_cum_start + 1.0_r8
+    @assertEqual(expected, MossStressDays(d_cum_start, 0.0_r8), message="count after a zero-NPP day")
+
+  end subroutine stressDays_zeroNpp_increments
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine stressDays_negativeNpp_increments(this)
+    ! A day of negative NPP must count as a stress day.
+    !
+    ! From a count of 7 days, NPP of -1e-9 kgC/plant/day must give 8.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: expected ! expected count [days]
+
+    expected = d_cum_start + 1.0_r8
+    @assertEqual(expected, MossStressDays(d_cum_start, npp_slightly_negative), message="count after a negative-NPP day")
+
+  end subroutine stressDays_negativeNpp_increments
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine stressDays_positiveNpp_resets(this)
+    ! Any positive NPP, however small, must reset the stress-day count to zero.
+    !
+    ! From a count of 7 days, both the smallest positive normal real, tiny(1._r8), and an
+    ! ordinary positive NPP of 2e-6 kgC/plant/day must give 0. The smallest value would
+    ! show a positive threshold, such as a small minimum NPP below which a day still
+    ! counted as stress.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    @assertEqual(0.0_r8, MossStressDays(d_cum_start, tiny(1.0_r8)), message="count after the smallest positive NPP")
+    @assertEqual(0.0_r8, MossStressDays(d_cum_start, npp_positive), message="count after an ordinary positive NPP")
+
+  end subroutine stressDays_positiveNpp_resets
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine stressRate_midRise_halfOfPeak(this)
+    ! Halfway between the onset day and the peak day, the stress turnover rate must be
+    ! half the peak rate.
+    !
+    ! Onset 10, peak 30, end 90 days, peak rate 0.02/day: day 20 must give 0.01/day.
+    ! Only the rise's slope reaches this point; the fall's is a third of it.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: d_cum    ! stress-day count [days]
+    real(r8) :: expected ! expected rate [1/day]
+
+    d_cum = 0.5_r8*(d0_test + dm_test)
+    expected = 0.5_r8*k_l_max_test
+    @assertEqual(expected, MossStressTurnoverRate(d_cum, d0_test, dm_test, df_test, k_l_max_test), tolerance=rel_tol*expected)
+
+  end subroutine stressRate_midRise_halfOfPeak
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine stressRate_peakDay_peak(this)
+    ! On the peak day, the stress turnover rate must be the peak rate.
+    !
+    ! Onset 10, peak 30, end 90 days, peak rate 0.02/day: day 30 must give 0.02/day.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: expected ! expected rate [1/day]
+
+    expected = k_l_max_test
+    @assertEqual(expected, MossStressTurnoverRate(dm_test, d0_test, dm_test, df_test, k_l_max_test), tolerance=rel_tol*expected)
+
+  end subroutine stressRate_peakDay_peak
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine stressRate_threeQuartersDownFall_quarterOfPeak(this)
+    ! Three quarters of the way from the peak day to the end day, the stress turnover
+    ! rate must be a quarter of the peak rate.
+    !
+    ! Onset 10, peak 30, end 90 days, peak rate 0.02/day: day 75 must give 0.005/day.
+    ! Only the fall's slope reaches this point.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: d_cum    ! stress-day count [days]
+    real(r8) :: expected ! expected rate [1/day]
+
+    d_cum = dm_test + 0.75_r8*(df_test - dm_test)
+    expected = 0.25_r8*k_l_max_test
+    @assertEqual(expected, MossStressTurnoverRate(d_cum, d0_test, dm_test, df_test, k_l_max_test), tolerance=rel_tol*expected)
+
+  end subroutine stressRate_threeQuartersDownFall_quarterOfPeak
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine stressRate_beforeOnset_zero(this)
+    ! Before the onset day, the stress turnover rate must be zero.
+    !
+    ! Onset 10, peak 30, end 90 days, peak rate 0.02/day: a count of 0 days must give
+    ! exactly 0. The rise extended back to day 0 would be negative.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    @assertEqual(0.0_r8, MossStressTurnoverRate(0.0_r8, d0_test, dm_test, df_test, k_l_max_test))
+
+  end subroutine stressRate_beforeOnset_zero
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine stressRate_longAfterEnd_zero(this)
+    ! Long after the end day, the stress turnover rate must be zero.
+    !
+    ! Onset 10, peak 30, end 90 days, peak rate 0.02/day: day 190 must give exactly 0.
+    ! The fall extended past the end day would be negative.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: d_cum ! stress-day count [days]
+
+    d_cum = df_test + days_after_end
+    @assertEqual(0.0_r8, MossStressTurnoverRate(d_cum, d0_test, dm_test, df_test, k_l_max_test))
+
+  end subroutine stressRate_longAfterEnd_zero
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine stressRate_onsetDay_zero(this)
+    ! On the onset day itself, the stress turnover rate must still be zero.
+    !
+    ! Onset 10, peak 30, end 90 days, peak rate 0.02/day: day 10 must give exactly 0.
+    ! A rise that started a day early would give a twentieth of the peak here.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    @assertEqual(0.0_r8, MossStressTurnoverRate(d0_test, d0_test, dm_test, df_test, k_l_max_test))
+
+  end subroutine stressRate_onsetDay_zero
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine stressRate_endDay_zero(this)
+    ! On the end day itself, the stress turnover rate must already be zero.
+    !
+    ! Onset 10, peak 30, end 90 days, peak rate 0.02/day: day 90 must give exactly 0.
+    ! A fall that ended a day late would give a sixtieth of the peak here.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    @assertEqual(0.0_r8, MossStressTurnoverRate(df_test, d0_test, dm_test, df_test, k_l_max_test))
+
+  end subroutine stressRate_endDay_zero
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine maintTurnover_extraLeafTurnover_addsToLongevity(this)
+    ! Maintenance turnover given an extra leaf fraction must remove that fraction of
+    ! moss leaf on top of the longevity fraction, record it as leaf turnover, and leave
+    ! every other organ alone.
+    !
+    ! Top-canopy moss with leaf 4e-4 kgC, reproduction 1.5e-4, fine root 2e-4, sapwood
+    ! 3e-5, storage 6e-5, and structure 9e-5 kgC; leaf longevity 1.25 yr, branch
+    ! longevity 6 yr, fine-root longevity 2.5 yr; no drought; extra fraction 0.01/day.
+    ! Leaf must fall by (1/(1.25*365) + 0.01) of itself and the leaf turnover slot must
+    ! hold the same mass. Fine root must fall by exactly its own fraction, 1/(2.5*365),
+    ! and sapwood, storage, and structure by 1/(6*365), so the extra reaches leaf only.
+    ! Reproduction, whose own fraction is zero, must keep its carbon and record no
+    ! turnover, and PARTEH's mass check must pass. The non-leaf pools are set before the
+    ! rates are zeroed, so that the mass check starts from them. The mirror without the argument is
+    ! maintTurnover_noExtraArgument_unchanged.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: removed       ! expected leaf removed [kgC]
+    real(r8) :: expected      ! expected value of the quantity asserted next
+    real(r8) :: leaf_end      ! leaf after the call [kgC]
+    real(r8) :: leaf_turnover ! leaf turnover the call recorded [kgC]
+    real(r8) :: branch_frac   ! own daily turnover fraction of sapwood, storage, and structure [1/day]
+    real(r8) :: fnrt_frac     ! own daily turnover fraction of fine root [1/day]
+    real(r8) :: pool_end      ! non-leaf pool after the call [kgC]
+
+    call MakeMossWithPools(this, leaf_moss)
+    call SetState(this%cohort%prt, fnrt_organ, carbon12_element, fnrt_moss)
+    call SetState(this%cohort%prt, sapw_organ, carbon12_element, sapw_moss)
+    call SetState(this%cohort%prt, store_organ, carbon12_element, store_moss)
+    call SetState(this%cohort%prt, struct_organ, carbon12_element, struct_moss)
+    call this%cohort%prt%ZeroRates()
+
+    call PRTMaintTurnover(this%cohort%prt, this%moss_pft, this%cohort%canopy_layer, .false., &
+         extra_leaf_turnover=extra_fraction)
+
+    leaf_end = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    leaf_turnover = this%cohort%prt%GetTurnover(leaf_organ, carbon12_element)
+    removed = (LongevityFraction() + extra_fraction)*leaf_moss
+    expected = leaf_moss - removed
+    @assertEqual(expected, leaf_end, tolerance=rel_tol*leaf_moss, message="leaf")
+    @assertEqual(removed, leaf_turnover, tolerance=rel_tol*leaf_moss, message="leaf turnover")
+
+    fnrt_frac = 1.0_r8/(root_long_test*days_per_year)
+    branch_frac = 1.0_r8/(branch_long_test*days_per_year)
+    expected = fnrt_moss*(1.0_r8 - fnrt_frac)
+    pool_end = this%cohort%prt%GetState(fnrt_organ, carbon12_element)
+    @assertEqual(expected, pool_end, tolerance=rel_tol*fnrt_moss, message="fine root")
+    expected = sapw_moss*(1.0_r8 - branch_frac)
+    pool_end = this%cohort%prt%GetState(sapw_organ, carbon12_element)
+    @assertEqual(expected, pool_end, tolerance=rel_tol*sapw_moss, message="sapwood")
+    expected = store_moss*(1.0_r8 - branch_frac)
+    pool_end = this%cohort%prt%GetState(store_organ, carbon12_element)
+    @assertEqual(expected, pool_end, tolerance=rel_tol*store_moss, message="storage")
+    expected = struct_moss*(1.0_r8 - branch_frac)
+    pool_end = this%cohort%prt%GetState(struct_organ, carbon12_element)
+    @assertEqual(expected, pool_end, tolerance=rel_tol*struct_moss, message="structure")
+
+    @assertEqual(repro_moss, this%cohort%prt%GetState(repro_organ, carbon12_element), message="reproduction")
+    @assertEqual(0.0_r8, this%cohort%prt%GetTurnover(repro_organ, carbon12_element), message="reproduction turnover")
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine maintTurnover_extraLeafTurnover_addsToLongevity
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine maintTurnover_noExtraArgument_unchanged(this)
+    ! Maintenance turnover without the extra leaf fraction must remove only the
+    ! longevity fraction of moss leaf.
+    !
+    ! The setup of maintTurnover_extraLeafTurnover_addsToLongevity, but with fine root,
+    ! sapwood, storage, and structure at zero, called without the
+    ! argument. Leaf must fall by 1/(1.25*365) of itself, the leaf turnover slot must
+    ! hold the same mass, and PARTEH's mass check must pass.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: removed       ! expected leaf removed [kgC]
+    real(r8) :: expected      ! expected value of the quantity asserted next
+    real(r8) :: leaf_end      ! leaf after the call [kgC]
+    real(r8) :: leaf_turnover ! leaf turnover the call recorded [kgC]
+
+    call MakeMossWithPools(this, leaf_moss)
+
+    call PRTMaintTurnover(this%cohort%prt, this%moss_pft, this%cohort%canopy_layer, .false.)
+
+    leaf_end = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    leaf_turnover = this%cohort%prt%GetTurnover(leaf_organ, carbon12_element)
+    removed = LongevityFraction()*leaf_moss
+    expected = leaf_moss - removed
+    @assertEqual(expected, leaf_end, tolerance=rel_tol*leaf_moss, message="leaf")
+    @assertEqual(removed, leaf_turnover, tolerance=rel_tol*leaf_moss, message="leaf turnover")
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine maintTurnover_noExtraArgument_unchanged
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine maintTurnover_noExtraArgumentNearFloor_uncapped(this)
+    ! Maintenance turnover without the extra leaf fraction must take moss leaf below
+    ! the moss leaf floor when longevity alone does, since the floor applies only when
+    ! the extra fraction is passed.
+    !
+    ! Top-canopy moss with leaf 1.001 times moss_leaf_floor, called without the
+    ! argument. The day's longevity fraction, 1/(1.25*365), is about 0.2%, so leaf must
+    ! fall by that fraction of itself, ending below the floor, and the leaf turnover
+    ! slot must hold the mass removed. The precondition checks that the expected leaf is
+    ! below the floor, so the assertions can see a cap. The case with the argument
+    ! present and the floor binding is maintTurnover_extraAboveOne_stopsAtLeafFloor.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: leaf_start          ! leaf before the call [kgC]
+    real(r8) :: removed             ! expected leaf removed [kgC]
+    real(r8) :: expected            ! expected leaf after the call [kgC]
+    real(r8) :: leaf_end            ! leaf after the call [kgC]
+    real(r8) :: leaf_turnover       ! leaf turnover the call recorded [kgC]
+    logical  :: expected_below_floor ! whether the expected leaf is below the floor
+
+    leaf_start = near_floor_multiple*moss_leaf_floor
+    removed = LongevityFraction()*leaf_start
+    expected = leaf_start - removed
+    expected_below_floor = expected < moss_leaf_floor
+    @assertTrue(expected_below_floor, message="precondition: longevity alone takes this leaf below the floor")
+
+    call MakeMossWithPools(this, leaf_start)
+
+    call PRTMaintTurnover(this%cohort%prt, this%moss_pft, this%cohort%canopy_layer, .false.)
+
+    leaf_end = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    leaf_turnover = this%cohort%prt%GetTurnover(leaf_organ, carbon12_element)
+    @assertEqual(expected, leaf_end, tolerance=rel_tol*leaf_start, message="leaf")
+    @assertLessThan(leaf_end, moss_leaf_floor, message="leaf ends below the floor")
+    @assertEqual(removed, leaf_turnover, tolerance=rel_tol*leaf_start, message="leaf turnover")
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine maintTurnover_noExtraArgumentNearFloor_uncapped
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine maintTurnover_extraAboveOne_stopsAtLeafFloor(this)
+    ! Maintenance turnover given an extra leaf fraction that would remove more than all
+    ! the leaf must leave moss leaf at exactly the moss leaf floor and record the rest
+    ! as leaf turnover.
+    !
+    ! Top-canopy moss with leaf 4e-4 kgC, extra fraction 2/day. Leaf must end at exactly
+    ! moss_leaf_floor (1e-11 kgC), the leaf turnover slot must hold the starting leaf
+    ! less the floor, and PARTEH's mass check must pass.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: expected      ! expected value of the quantity asserted next
+    real(r8) :: leaf_end      ! leaf after the call [kgC]
+    real(r8) :: leaf_turnover ! leaf turnover the call recorded [kgC]
+
+    call MakeMossWithPools(this, leaf_moss)
+
+    call PRTMaintTurnover(this%cohort%prt, this%moss_pft, this%cohort%canopy_layer, .false., &
+         extra_leaf_turnover=extra_fraction_above_one)
+
+    leaf_end = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    leaf_turnover = this%cohort%prt%GetTurnover(leaf_organ, carbon12_element)
+    @assertEqual(moss_leaf_floor, leaf_end, message="leaf at the moss leaf floor")
+    expected = leaf_moss - moss_leaf_floor
+    @assertEqual(expected, leaf_turnover, tolerance=rel_tol*leaf_moss, message="leaf turnover")
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine maintTurnover_extraAboveOne_stopsAtLeafFloor
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine maintTurnover_leafBelowFloor_removesNothing(this)
+    ! Maintenance turnover given an extra leaf fraction must remove nothing from moss
+    ! leaf that is already below the moss leaf floor.
+    !
+    ! Top-canopy moss with leaf at half of moss_leaf_floor, extra fraction 0.01/day; see
+    ! below_floor_fraction for why this unphysical state is set up. Leaf must come out
+    ! exactly as it went in, the leaf turnover slot must hold exactly zero, and PARTEH's
+    ! mass check must pass.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: leaf_start    ! leaf before the call [kgC]
+    real(r8) :: leaf_end      ! leaf after the call [kgC]
+    real(r8) :: leaf_turnover ! leaf turnover the call recorded [kgC]
+
+    leaf_start = below_floor_fraction*moss_leaf_floor
+    call MakeMossWithPools(this, leaf_start)
+
+    call PRTMaintTurnover(this%cohort%prt, this%moss_pft, this%cohort%canopy_layer, .false., &
+         extra_leaf_turnover=extra_fraction)
+
+    leaf_end = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    leaf_turnover = this%cohort%prt%GetTurnover(leaf_organ, carbon12_element)
+    @assertEqual(leaf_start, leaf_end, message="leaf")
+    @assertEqual(0.0_r8, leaf_turnover, message="leaf turnover")
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine maintTurnover_leafBelowFloor_removesNothing
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine maintTurnover_zeroUnderstoryLongevity_extraStillApplies(this)
+    ! Maintenance turnover given an extra leaf fraction must remove that fraction of an
+    ! understory moss cohort's leaf even when the understory leaf longevity is zero,
+    ! which turns longevity turnover off.
+    !
+    ! Moss in the second canopy layer with leaf 4e-4 kgC, understory leaf longevity set
+    ! to 0 for the moss column in this test only, no drought, extra fraction 0.01/day.
+    ! A zero longevity gives no longevity turnover, so leaf must fall by exactly 0.01 of
+    ! itself, the leaf turnover slot must hold the same mass, and PARTEH's mass check
+    ! must pass. The cohort is built in the top layer and then moved to the second, since
+    ! turnover reads only the layer it is passed. The top-canopy case, with longevity
+    ! turnover on, is maintTurnover_extraLeafTurnover_addsToLongevity.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    real(r8) :: removed       ! expected leaf removed [kgC]
+    real(r8) :: expected      ! expected value of the quantity asserted next
+    real(r8) :: leaf_end      ! leaf after the call [kgC]
+    real(r8) :: leaf_turnover ! leaf turnover the call recorded [kgC]
+
+    prt_params%leaf_long_ustory(this%moss_pft, :) = 0.0_r8
+
+    call MakeMossWithPools(this, leaf_moss)
+    this%cohort%canopy_layer = understory_layer
+
+    call PRTMaintTurnover(this%cohort%prt, this%moss_pft, this%cohort%canopy_layer, .false., &
+         extra_leaf_turnover=extra_fraction)
+
+    leaf_end = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    leaf_turnover = this%cohort%prt%GetTurnover(leaf_organ, carbon12_element)
+    removed = extra_fraction*leaf_moss
+    expected = leaf_moss - removed
+    @assertEqual(expected, leaf_end, tolerance=rel_tol*leaf_moss, message="leaf")
+    @assertEqual(removed, leaf_turnover, tolerance=rel_tol*leaf_moss, message="leaf turnover")
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine maintTurnover_zeroUnderstoryLongevity_extraStillApplies
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine fusedDcum_secondParentMoreLeaf_takesSecond(this)
+    ! A fused moss cohort must take the stress-day count of the parent holding more
+    ! leaf carbon when that is the absorbed parent.
+    !
+    ! Surviving parent: 12 days, leaf 3e-4 kgC; absorbed parent: 47 days, leaf 7e-4 kgC.
+    ! Must return 47. The mirror is fusedDcum_firstParentMoreLeaf_takesFirst.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    @assertEqual(d_cum_parent2, MossFusedDcum(d_cum_parent1, leafc_smaller, d_cum_parent2, leafc_larger))
+
+  end subroutine fusedDcum_secondParentMoreLeaf_takesSecond
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine fusedDcum_firstParentMoreLeaf_takesFirst(this)
+    ! A fused moss cohort must take the stress-day count of the parent holding more
+    ! leaf carbon when that is the surviving parent.
+    !
+    ! Surviving parent: 12 days, leaf 7e-4 kgC; absorbed parent: 47 days, leaf 3e-4 kgC.
+    ! Must return 12. The leaf masses are those of
+    ! fusedDcum_secondParentMoreLeaf_takesSecond, swapped.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    @assertEqual(d_cum_parent1, MossFusedDcum(d_cum_parent1, leafc_larger, d_cum_parent2, leafc_smaller))
+
+  end subroutine fusedDcum_firstParentMoreLeaf_takesFirst
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine fusedDcum_equalLeaf_keepsFirst(this)
+    ! A fused moss cohort whose parents hold equal leaf carbon must keep the surviving
+    ! parent's stress-day count.
+    !
+    ! Surviving parent: 12 days; absorbed parent: 47 days; each with leaf 5e-4 kgC.
+    ! Must return 12, not the larger count or a mean of the two.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    @assertEqual(d_cum_parent1, MossFusedDcum(d_cum_parent1, leafc_equal, d_cum_parent2, leafc_equal))
+
+  end subroutine fusedDcum_equalLeaf_keepsFirst
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine cohortCopy_mossDcum_copied(this)
+    ! Copying a moss cohort must carry its stress-day count and its two daily leaf-loss
+    ! diagnostics into the copy.
+    !
+    ! Source moss cohort with a count of 37 days, a stress leaf loss of 2.5e-6 and a
+    ! longevity leaf loss of 7e-7 kgC/plant/day; the target is a moss cohort from the
+    ! same factory, which starts all three at zero. After Copy, the target must hold the
+    ! source's three values. The target is built by the factory, not bare-allocated,
+    ! because Copy first copies the PARTEH object into the target's own.
+    class(TestMossStressTurnover), intent(inout) :: this
+
+    call MakeMossCohort(this%cohort, this%moss_pft)
+    call MakeMossCohort(this%copy_target, this%moss_pft)
+    this%cohort%d_cum = d_cum_copy
+    this%cohort%moss_stress_turnover = stress_turnover_copy
+    this%cohort%moss_longevity_turnover = longevity_turnover_copy
+
+    call this%cohort%Copy(this%copy_target)
+
+    @assertEqual(d_cum_copy, this%copy_target%d_cum, message="stress-day count")
+    @assertEqual(stress_turnover_copy, this%copy_target%moss_stress_turnover, message="stress leaf loss")
+    @assertEqual(longevity_turnover_copy, this%copy_target%moss_longevity_turnover, message="longevity leaf loss")
+
+  end subroutine cohortCopy_mossDcum_copied
+
+end module test_MossStressTurnover

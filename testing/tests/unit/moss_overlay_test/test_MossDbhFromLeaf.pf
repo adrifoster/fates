@@ -1,0 +1,258 @@
+module test_MossDbhFromLeaf
+  !
+  ! DESCRIPTION:
+  !   Tests FatesAllometryMod::dbh_from_bleaf, which must be the exact inverse of bleaf
+  !   under leaf allometry mode 2 (the uncapped power law, leaf = d2bl1*dbh**d2bl2/c2b,
+  !   scaled by canopy trim, the leaf elongation factor and, for a damaged crown, one
+  !   minus the crown reduction). Each test sizes a leaf pool with bleaf at a known dbh
+  !   and asks dbh_from_bleaf for the dbh back, at three dbh values spanning a small
+  !   recruit to a tall mat.
+  !
+  !   Each scale factor bleaf applies is set away from one in at least one test, since at
+  !   one an inverse that ignored it would still round-trip. Trim is below one in three tests,
+  !   elongation 0.5 in three, the exponent other than 1 in one, and the crown damaged in
+  !   one.
+  !
+  !   The moss column of prt_params is overridden in memory; the file on disk is not
+  !   changed.
+  !
+  use FatesConstantsMod,     only : r8 => fates_r8
+  use FatesConstantsMod,     only : ifalse
+  use FatesAllometryMod,     only : bleaf
+  use FatesAllometryMod,     only : dbh_from_bleaf
+  use DamageMainMod,         only : GetCrownReduction
+  use EDParamsMod,           only : ED_val_history_damage_bin_edges
+  use PRTParametersMod,      only : prt_params
+  use MossOverlayFixtureMod, only : InitMossOverlayGlobals
+  use FatesUnitTestUtils,    only : endrun_msg
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossDbhFromLeaf
+     integer :: moss_pft ! index of the moss column
+   contains
+     procedure :: setUp
+  end type TestMossDbhFromLeaf
+
+  ! Moss settings written over the moss column of prt_params in memory. They give moss a
+  ! leaf target linear in dbh and no woody, fine-root or storage target.
+  integer,  parameter :: lmode_test = 2               ! fates_allom_lmode
+  real(r8), parameter :: d2bl1_test = 5.0e-4_r8       ! fates_allom_d2bl1 [kg biomass/cm]
+  real(r8), parameter :: d2bl2_test = 1.0_r8          ! fates_allom_d2bl2
+  real(r8), parameter :: c2b_test = 2.0_r8            ! fates_c2b [kg biomass/kgC]
+  real(r8), parameter :: agb1_test = 0.0_r8           ! fates_allom_agb1
+  real(r8), parameter :: l2fr_test = 0.0_r8           ! fates_allom_l2fr
+  real(r8), parameter :: cushion_test = 0.0_r8        ! fates_alloc_storage_cushion
+  real(r8), parameter :: store_priority_test = 0.0_r8 ! fates_alloc_store_priority_frac
+
+  ! A leaf exponent other than one, for the one test that needs the inverse to undo a
+  ! power rather than a slope. 1.5 is not a reciprocal of an integer, so its inverse,
+  ! raising to 2/3, is not exact in binary either.
+  real(r8), parameter :: d2bl2_nonunit = 1.5_r8
+
+  ! dbh values each test round-trips [cm]: a small recruit, a typical mat, and a tall
+  ! mat. Distinct and none equal to one, so
+  ! an inverse that returned a constant, or the leaf pool itself, cannot match more than
+  ! one of them.
+  integer, parameter :: n_dbh = 3
+  real(r8), parameter :: dbh_values(n_dbh) = [0.4_r8, 2.0_r8, 13.0_r8]
+
+  ! Canopy trim values. trim_full is the value moss runs at; trim_partial is the value
+  ! a new vascular recruit starts at, and makes the inverse have to divide trim out.
+  real(r8), parameter :: trim_full = 1.0_r8
+  real(r8), parameter :: trim_partial = 0.8_r8
+
+  ! Canopy trim for the damaged-crown test. Below one, like trim_partial, but its own
+  ! value: it must differ from class 2's crown reduction (0.8 in the file), because bleaf
+  ! scales leaf by trim*(1 - reduction), and if the two were equal an inverse that used
+  ! each where the other belongs would divide out the same product and still pass.
+  real(r8), parameter :: trim_damaged = 0.75_r8
+
+  ! Leaf elongation factors. elongf_half is exact in binary, so it adds no rounding of
+  ! its own.
+  real(r8), parameter :: elongf_full = 1.0_r8
+  real(r8), parameter :: elongf_half = 0.5_r8
+
+  ! A leaf allometry mode other than 2: mode 3, the power law capped at the dbh of
+  ! maximum height, above which no single dbh has a given leaf biomass.
+  integer, parameter :: lmode_capped = 3
+
+  ! Crown damage classes. Class 2's crown reduction is read from the parameter file's
+  ! fates_history_damage_bin_edges; the damaged test checks that it is nonzero.
+  integer, parameter :: undamaged = 1
+  integer, parameter :: damaged = 2
+
+  ! Relative tolerance on the round-tripped dbh. Both directions are a few roundings of
+  ! numbers of order one (a power and its inverse at most), so this is about four orders
+  ! of magnitude above double-precision machine epsilon (2.2e-16).
+  real(r8), parameter :: rel_tol = 1.0e-12_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossDbhFromLeaf), intent(inout) :: this
+
+    call InitMossOverlayGlobals()
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+
+    prt_params%allom_lmode(this%moss_pft) = lmode_test
+    prt_params%allom_d2bl1(this%moss_pft) = d2bl1_test
+    prt_params%allom_d2bl2(this%moss_pft) = d2bl2_test
+    prt_params%c2b(this%moss_pft) = c2b_test
+    prt_params%allom_agb1(this%moss_pft) = agb1_test
+    prt_params%allom_l2fr(this%moss_pft) = l2fr_test
+    prt_params%cushion(this%moss_pft) = cushion_test
+    prt_params%leaf_stor_priority(this%moss_pft) = store_priority_test
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine AssertRoundTrips(pft, crowndamage, canopy_trim, elongf_leaf)
+    !
+    ! For each of dbh_values, sizes leaf with bleaf and asserts that dbh_from_bleaf
+    ! returns the starting dbh to rel_tol.
+    !
+    integer,  intent(in) :: pft         ! PFT index
+    integer,  intent(in) :: crowndamage ! crown damage class
+    real(r8), intent(in) :: canopy_trim ! canopy trim [0-1]
+    real(r8), intent(in) :: elongf_leaf ! leaf elongation factor [0-1]
+
+    integer            :: i       ! index into dbh_values
+    real(r8)           :: leaf    ! leaf carbon bleaf gives at dbh_values(i) [kgC]
+    real(r8)           :: dbh_out ! dbh dbh_from_bleaf returns for leaf [cm]
+    character(len=128) :: msg     ! assertion message naming the dbh
+
+    do i = 1, n_dbh
+       call bleaf(dbh_values(i), pft, crowndamage, canopy_trim, elongf_leaf, leaf)
+       call dbh_from_bleaf(leaf, pft, crowndamage, canopy_trim, elongf_leaf, dbh_out)
+       write(msg, '(a,es10.3,a)') 'dbh round trip from ', dbh_values(i), ' cm'
+       @assertEqual(dbh_values(i), dbh_out, tolerance=rel_tol*dbh_values(i), message=trim(msg))
+    end do
+
+  end subroutine AssertRoundTrips
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine dbhFromBleaf_untrimmed_invertsBleaf(this)
+    ! dbh_from_bleaf must return the dbh bleaf was evaluated at for an untrimmed,
+    ! fully elongated, undamaged moss plant, the state moss runs in.
+    !
+    ! Trim 1, elongation 1, crown undamaged, d2bl2 1, at each dbh in dbh_values. Every
+    ! scale factor is one here, so this pins only the slope d2bl1/c2b; the other tests
+    ! in this file move each factor away from one.
+    class(TestMossDbhFromLeaf), intent(inout) :: this
+
+    call AssertRoundTrips(this%moss_pft, undamaged, trim_full, elongf_full)
+
+  end subroutine dbhFromBleaf_untrimmed_invertsBleaf
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine dbhFromBleaf_trimmed_invertsBleaf(this)
+    ! dbh_from_bleaf must divide out canopy trim exactly as bleaf applies it.
+    !
+    ! Trim 0.8, elongation 1, crown undamaged, d2bl2 1, at each dbh in dbh_values. The
+    ! same as dbhFromBleaf_untrimmed_invertsBleaf except for trim.
+    class(TestMossDbhFromLeaf), intent(inout) :: this
+
+    call AssertRoundTrips(this%moss_pft, undamaged, trim_partial, elongf_full)
+
+  end subroutine dbhFromBleaf_trimmed_invertsBleaf
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine dbhFromBleaf_partlyElongated_invertsBleaf(this)
+    ! dbh_from_bleaf must divide out the leaf elongation factor exactly as bleaf applies
+    ! it.
+    !
+    ! Trim 1, elongation 0.5, crown undamaged, d2bl2 1, at each dbh in dbh_values. Trim
+    ! is held at one so that elongation is the only factor away from one; the same as
+    ! dbhFromBleaf_untrimmed_invertsBleaf except for elongation.
+    class(TestMossDbhFromLeaf), intent(inout) :: this
+
+    call AssertRoundTrips(this%moss_pft, undamaged, trim_full, elongf_half)
+
+  end subroutine dbhFromBleaf_partlyElongated_invertsBleaf
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine dbhFromBleaf_nonunitExponent_invertsBleaf(this)
+    ! dbh_from_bleaf must undo the leaf allometry's exponent when it is not one, after
+    ! dividing out trim and elongation.
+    !
+    ! d2bl2 1.5, trim 0.8, elongation 0.5, crown undamaged, at each dbh in dbh_values.
+    ! Trim and elongation are both away from one so that an inverse that raised to
+    ! 1/d2bl2 before dividing them out, rather than after, is caught.
+    class(TestMossDbhFromLeaf), intent(inout) :: this
+
+    prt_params%allom_d2bl2(this%moss_pft) = d2bl2_nonunit
+
+    call AssertRoundTrips(this%moss_pft, undamaged, trim_partial, elongf_half)
+
+  end subroutine dbhFromBleaf_nonunitExponent_invertsBleaf
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine dbhFromBleaf_damagedCrown_invertsBleaf(this)
+    ! dbh_from_bleaf must divide out the crown reduction of a damaged crown exactly as
+    ! bleaf applies it, together with trim and elongation.
+    !
+    ! Crown damage class 2, trim 0.75, elongation 0.5, d2bl2 1, at each dbh in
+    ! dbh_values. bleaf has a separate branch for a damaged crown, with its own
+    ! expression applying elongation, so elongation is away from one here too. The crown reduction for
+    ! class 2 comes from fates_history_damage_bin_edges in the parameter file, read by
+    ! the fixture (EDParamsMod declares the array protected, so the test cannot set it);
+    ! the precondition checks it is positive, since at zero the damaged branch would
+    ! scale by one and this test would pin nothing the others do not. A further
+    ! precondition checks it differs from the trim; see trim_damaged.
+    class(TestMossDbhFromLeaf), intent(inout) :: this
+
+    real(r8) :: crown_reduction ! fraction of crown lost in class damaged [0-1]
+
+    @assertTrue(size(ED_val_history_damage_bin_edges) >= damaged, message="precondition: parameter file defines crown damage class 2")
+    call GetCrownReduction(damaged, crown_reduction)
+    @assertGreaterThan(crown_reduction, 0.0_r8, message="precondition: crown damage class 2 reduces the crown")
+    @assertLessThan(crown_reduction, 1.0_r8, message="precondition: crown damage class 2 leaves some crown")
+    @assertTrue(crown_reduction /= trim_damaged, message="precondition: crown reduction differs from the trim")
+
+    call AssertRoundTrips(this%moss_pft, damaged, trim_damaged, elongf_half)
+
+  end subroutine dbhFromBleaf_damagedCrown_invertsBleaf
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine dbhFromBleaf_otherLeafMode_stops(this)
+    ! dbh_from_bleaf must stop the run for a PFT whose leaf allometry is not the
+    ! uncapped power law, rather than apply that law's inverse to a different allometry.
+    !
+    ! The moss column with leaf mode 3 (capped at the dbh of maximum height) and the
+    ! other settings of setUp, which writes leaf mode 2 back before the next test. The
+    ! leaf passed is what mode 2 gives at 2 cm, so the parameters are ones the inverse
+    ! could otherwise compute with. The assertion matches the stop's message, so an
+    ! endrun from anywhere else does not satisfy it.
+    class(TestMossDbhFromLeaf), intent(inout) :: this
+
+    real(r8) :: leaf    ! leaf carbon passed in [kgC]
+    real(r8) :: dbh_out ! dbh dbh_from_bleaf returns [cm]
+    character(len=:), allocatable :: expected_msg ! message the stop must raise
+
+    call bleaf(dbh_values(2), this%moss_pft, undamaged, trim_full, elongf_full, leaf)
+    prt_params%allom_lmode(this%moss_pft) = lmode_capped
+
+    expected_msg = endrun_msg('dbh_from_bleaf supports only leaf allometry mode 2 (2par_pwr)')
+    call dbh_from_bleaf(leaf, this%moss_pft, undamaged, trim_full, elongf_full, dbh_out)
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine dbhFromBleaf_otherLeafMode_stops
+
+end module test_MossDbhFromLeaf

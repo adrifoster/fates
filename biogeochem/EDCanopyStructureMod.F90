@@ -60,12 +60,14 @@ module EDCanopyStructureMod
 
   public :: canopy_structure
   public :: canopy_spread
+  public :: calc_areaindex_unfloored
   public :: calc_areaindex
   public :: canopy_summarization
   public :: update_hlm_dynamics
   public :: UpdateFatesAvgSnowDepth
   public :: UpdatePatchLAI
   public :: UpdateCohortLAI
+  public :: CanopyLayerCrownArea
 
   logical, parameter :: debug=.false.
 
@@ -1612,7 +1614,7 @@ contains
 
   ! =====================================================================================
 
-  function calc_areaindex(cpatch,ai_type) result(ai)
+  function calc_areaindex_unfloored(cpatch,ai_type) result(ai)
 
     ! ----------------------------------------------------------------------------------
     ! This subroutine calculates the exposed leaf area index of a patch
@@ -1628,9 +1630,6 @@ contains
 
     integer :: cl,ft
     real(r8) :: ai
-    ! TODO: THIS MIN LAI IS AN ARTIFACT FROM TESTING LONG-AGO AND SHOULD BE REMOVED
-    ! THIS HAS BEEN KEPT THUS FAR TO MAINTAIN B4B IN TESTING OTHER COMMITS
-    real(r8),parameter :: ai_min = 0.1_r8
 
     real(r8),pointer   :: ai_profile
 
@@ -1666,13 +1665,33 @@ contains
        enddo
     else
 
-       write(fates_log(),*) 'Unsupported area index sent to calc_areaindex'
+       write(fates_log(),*) 'Unsupported area index sent to calc_areaindex_unfloored'
        call endrun(msg=errMsg(sourcefile, __LINE__))
     end if
 
-    ai = max(ai_min,ai)
-
     return
+
+  end function calc_areaindex_unfloored
+
+  ! ===============================================================================================
+
+  function calc_areaindex(cpatch, ai_type) result(ai_floored)
+
+    ! ----------------------------------------------------------------------------------
+    ! This function applies a floor to the area index produced by
+    ! calc_areaindex_unfloored().
+    ! TODO: THIS MIN LAI IS AN ARTIFACT FROM TESTING LONG-AGO AND SHOULD BE REMOVED
+    ! THIS HAS BEEN KEPT THUS FAR TO MAINTAIN B4B IN TESTING OTHER COMMITS
+    ! ----------------------------------------------------------------------------------
+
+    ! Arguments
+    type(fates_patch_type),intent(in), target :: cpatch
+    character(len=*),intent(in)            :: ai_type
+
+    real(r8),parameter :: ai_min = 0.1_r8
+    real(r8) :: ai_floored
+
+    ai_floored = max(ai_min, calc_areaindex_unfloored(cpatch, ai_type))
 
   end function calc_areaindex
 
@@ -1707,6 +1726,43 @@ contains
     enddo
     return
    end subroutine CanopyLayerArea
+
+  ! ===============================================================================================
+
+  function CanopyLayerCrownArea(currentPatch,site_spread,layer_index) result(layer_area)
+
+    ! --------------------------------------------------------------------------------------------
+    ! This function calculates the total crown area footprint of the cohorts in a desired layer
+    ! of the canopy within a patch, recomputing each cohort's crown area from its current state.
+    ! Unlike CanopyLayerArea, it writes nothing back: no cohort's c_area is changed.
+    ! The return units are the same as patch%area, which is m2
+    ! ---------------------------------------------------------------------------------------------
+
+    ! Arguments
+    type(fates_patch_type),intent(in), target   :: currentPatch
+    real(r8),intent(in)                      :: site_spread
+    integer,intent(in)                       :: layer_index
+    real(r8)                                 :: layer_area
+
+    type(fates_cohort_type), pointer :: currentCohort
+    real(r8) :: dbh     ! local copy of the cohort's dbh, which carea_allom may modify [cm]
+    real(r8) :: c_area  ! crown area of the cohort [m2]
+
+    layer_area = 0.0_r8
+    ! Walk every cohort: the list is ordered by height, and cohorts of one layer need
+    ! not be contiguous in it.
+    currentCohort => currentPatch%tallest
+    do while (associated(currentCohort))
+       if (currentCohort%canopy_layer .eq. layer_index) then
+          dbh = currentCohort%dbh
+          call carea_allom(dbh,currentCohort%n,site_spread, &
+               currentCohort%pft,currentCohort%crowndamage,c_area)
+          layer_area = layer_area + c_area
+       end if
+       currentCohort => currentCohort%shorter
+    enddo
+
+  end function CanopyLayerCrownArea
   
   ! ===============================================================================================
 

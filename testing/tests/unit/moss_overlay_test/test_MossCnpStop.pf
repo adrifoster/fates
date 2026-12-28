@@ -1,0 +1,168 @@
+module test_MossCnpStop
+  !
+  ! DESCRIPTION:
+  !   Tests that EDPftvarcon::FatesCheckParams stops a run that has a non-vascular (moss)
+  !   PFT and uses the carbon-nitrogen-phosphorus PARTEH hypothesis. The moss growth
+  !   scheme is written for the carbon-only hypothesis, so the combination has to be
+  !   refused at startup rather than run. Two mirrors check that neither half of the
+  !   combination stops a run on its own: an all-vascular parameter set under CNP, and
+  !   the moss set under the carbon-only hypothesis.
+  !
+  !   The host-model switches FatesCheckParams reads are set in setUp and restored in
+  !   tearDown, since other suites in this executable share them.
+  !
+  use FatesConstantsMod,      only : ifalse, itrue
+  use FatesInterfaceTypesMod, only : hlm_parteh_mode
+  use FatesInterfaceTypesMod, only : hlm_use_moss
+  use FatesInterfaceTypesMod, only : hlm_nu_com
+  use FatesInterfaceTypesMod, only : hlm_use_sp
+  use FatesInterfaceTypesMod, only : hlm_use_nocomp
+  use FatesInterfaceTypesMod, only : hlm_use_fixed_biogeog
+  use FatesInterfaceTypesMod, only : hlm_use_inventory_init
+  use FatesInterfaceTypesMod, only : hlm_use_planthydro
+  use PRTGenericMod,          only : carbon_nitrogen_phosphorus
+  use PRTGenericMod,          only : carbon_only
+  use PRTParametersMod,       only : prt_params
+  use EDPftvarcon,            only : FatesCheckParams
+  use FatesUnitTestUtils,     only : endrun_msg
+  use MossOverlayFixtureMod,  only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossCnpStop
+     ! Host-model switches as setUp found them, restored by tearDown
+     integer :: saved_parteh_mode
+     integer :: saved_use_moss
+     character(len=len(hlm_nu_com)) :: saved_nu_com
+     integer :: saved_use_sp
+     integer :: saved_use_nocomp
+     integer :: saved_use_fixed_biogeog
+     integer :: saved_use_inventory_init
+     integer :: saved_use_planthydro
+   contains
+     procedure :: setUp
+     procedure :: tearDown
+  end type TestMossCnpStop
+
+  ! Soil BGC model for the run. The CNP hypothesis requires a nutrient-competition
+  ! model, and FatesCheckParams stops a CNP run without one; 'RD' keeps that check from
+  ! firing, so the only stop left is the one under test.
+  character(len=*), parameter :: nu_com_test = 'RD'
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossCnpStop), intent(inout) :: this
+
+    call InitMossOverlayGlobals()
+
+    this%saved_parteh_mode = hlm_parteh_mode
+    this%saved_use_moss = hlm_use_moss
+    this%saved_nu_com = hlm_nu_com
+    this%saved_use_sp = hlm_use_sp
+    this%saved_use_nocomp = hlm_use_nocomp
+    this%saved_use_fixed_biogeog = hlm_use_fixed_biogeog
+    this%saved_use_inventory_init = hlm_use_inventory_init
+    this%saved_use_planthydro = hlm_use_planthydro
+
+    ! Moss on, which the moss parameter file is consistent with, under CNP
+    hlm_parteh_mode = carbon_nitrogen_phosphorus
+    hlm_use_moss = itrue
+    hlm_nu_com = nu_com_test
+
+    ! A cold-start, no-competition, fixed-biogeography run in full (not SP) mode: the
+    ! configuration the moss parameter file is set up for
+    hlm_use_sp = ifalse
+    hlm_use_nocomp = itrue
+    hlm_use_fixed_biogeog = itrue
+    hlm_use_inventory_init = ifalse
+    ! Set explicitly rather than left at whatever the fixture holds: a run with moss
+    ! cannot use plant hydraulics, so the passing tests here need it off
+    hlm_use_planthydro = ifalse
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine tearDown(this)
+    class(TestMossCnpStop), intent(inout) :: this
+
+    hlm_parteh_mode = this%saved_parteh_mode
+    hlm_use_moss = this%saved_use_moss
+    hlm_nu_com = this%saved_nu_com
+    hlm_use_sp = this%saved_use_sp
+    hlm_use_nocomp = this%saved_use_nocomp
+    hlm_use_fixed_biogeog = this%saved_use_fixed_biogeog
+    hlm_use_inventory_init = this%saved_use_inventory_init
+    hlm_use_planthydro = this%saved_use_planthydro
+
+  end subroutine tearDown
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossUnderCnp_stops(this)
+    ! FatesCheckParams must stop a run that has a moss PFT under the CNP PARTEH
+    ! hypothesis.
+    !
+    ! hlm_use_moss is on and the parameter file has one non-vascular PFT, so the
+    ! moss/vascular consistency check passes and the stop has to come from the PARTEH
+    ! mode. The expected message is the stop's exact text.
+    class(TestMossCnpStop), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require hlm_parteh_mode = carbon_only')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossUnderCnp_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_allVascularUnderCnp_passes(this)
+    ! FatesCheckParams must not stop a run under the CNP PARTEH hypothesis when no PFT
+    ! is non-vascular.
+    !
+    ! The moss column is marked vascular in memory and hlm_use_moss is off, so the
+    ! moss/vascular consistency check passes; everything else is as in
+    ! checkParams_mossUnderCnp_stops, including the CNP mode.
+    class(TestMossCnpStop), intent(inout) :: this
+
+    integer :: moss_pft ! index of the column the file marks non-vascular
+
+    moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+    prt_params%vascular(moss_pft) = itrue
+    hlm_use_moss = ifalse
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertFalse(anyExceptions(), message="FatesCheckParams stopped an all-vascular run under CNP")
+
+  end subroutine checkParams_allVascularUnderCnp_passes
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossUnderCarbon_passes(this)
+    ! FatesCheckParams must not stop a run that has a moss PFT under the carbon-only
+    ! PARTEH hypothesis.
+    !
+    ! Everything as in checkParams_mossUnderCnp_stops except hlm_parteh_mode, which is
+    ! carbon_only.
+    class(TestMossCnpStop), intent(inout) :: this
+
+    hlm_parteh_mode = carbon_only
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertFalse(anyExceptions(), message="FatesCheckParams stopped a moss run under the carbon-only hypothesis")
+
+  end subroutine checkParams_mossUnderCarbon_passes
+
+end module test_MossCnpStop

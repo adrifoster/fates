@@ -18,6 +18,7 @@ module EDPhysiologyMod
   use FatesInterfaceTypesMod, only    : hlm_parteh_mode
   use FatesInterfaceTypesMod, only    : hlm_use_fixed_biogeog
   use FatesInterfaceTypesMod, only    : hlm_use_nocomp
+  use FatesInterfaceTypesMod, only    : hlm_use_moss
   use EDParamsMod           , only    : crop_lu_pft_vector
   use EDParamsMod           , only    : GetNVegLayers
   use FatesInterfaceTypesMod, only    : hlm_use_tree_damage
@@ -28,7 +29,6 @@ module EDPhysiologyMod
   use FatesConstantsMod, only    : default_regeneration
   use FatesConstantsMod, only    : TRS_regeneration
   use FatesConstantsMod, only    : TRS_no_seedling_dyn
-  use FatesConstantsMod, only    : min_max_dbh_for_trees
   use FatesConstantsMod, only    : megajoules_per_joule
   use FatesConstantsMod, only    : mpa_per_mm_suction
   use FatesConstantsMod, only    : g_per_kg
@@ -93,7 +93,7 @@ module EDPhysiologyMod
   use EDTypesMod          , only : phen_dstat_timeon
   use EDTypesMod          , only : phen_dstat_pshed
   use EDTypesMod          , only : phen_dstat_pshed
-  use EDTypesMod          , only : init_recruit_trim
+  use EDTypesMod          , only : recruit_canopy_trim
   use shr_log_mod           , only : errMsg => shr_log_errMsg
   use FatesGlobals          , only : fates_log
   use FatesGlobals          , only : endrun => fates_endrun
@@ -116,7 +116,11 @@ module EDPhysiologyMod
   use FatesAllometryMod  , only : bbgw_allom
   use FatesAllometryMod  , only : carea_allom
   use FatesAllometryMod  , only : CheckIntegratedAllometries
+  use FatesAllometryMod  , only : is_trs_tree
+  use FatesAllometryMod  , only : is_trs_nontree
   use FatesAllometryMod, only : set_root_fraction
+  use EDCanopyStructureMod, only : CanopyLayerCrownArea
+  use FatesMossGrowthMod , only : MossRecruitCap
   use PRTGenericMod, only : carbon_only
   use PRTGenericMod, only : carbon_nitrogen_phosphorus
   use PRTGenericMod, only : prt_vartypes
@@ -367,9 +371,15 @@ contains
 
                 do dcmpy=1,ndcmpy
                    dcmpy_frac = GetDecompyFrac(ipft,leaf_organ,dcmpy)
-                   litt%leaf_fines_in(dcmpy) = litt%leaf_fines_in(dcmpy) + &
-                        (store_loss+leaf_loss+repro_loss) * &
-                        ndcohort%n * dcmpy_frac / cpatch%area
+                   if (prt_params%vascular(ipft) == ifalse) then
+                      litt%moss_fines_in(dcmpy) = litt%moss_fines_in(dcmpy) + &
+                           (store_loss+leaf_loss+repro_loss) * &
+                           ndcohort%n * dcmpy_frac / cpatch%area
+                   else
+                      litt%leaf_fines_in(dcmpy) = litt%leaf_fines_in(dcmpy) + &
+                           (store_loss+leaf_loss+repro_loss) * &
+                           ndcohort%n * dcmpy_frac / cpatch%area
+                   end if
                 end do
 
                 elflux_diags%surf_fine_litter_input(ipft) = &
@@ -492,7 +502,7 @@ contains
          ! Fragmentation flux to soil decomposition model [kg/site/day]
          site_mass%frag_out = site_mass%frag_out + currentPatch%area * &
               ( sum(litt%ag_cwd_frag) + sum(litt%bg_cwd_frag) + &
-              sum(litt%leaf_fines_frag) + sum(litt%root_fines_frag) + &
+              sum(litt%leaf_fines_frag) + sum(litt%moss_fines_frag) + sum(litt%root_fines_frag) + &
               sum(litt%seed_decay) + sum(litt%seed_germ_decay))
 
          ! Track total seed decay diagnostic in [kg/m2/day]
@@ -589,6 +599,11 @@ contains
           litt%leaf_fines(dcmpy) = litt%leaf_fines(dcmpy) &
                + litt%leaf_fines_in(dcmpy)              &
                - litt%leaf_fines_frag(dcmpy)
+          if (hlm_use_moss == itrue) then
+             litt%moss_fines(dcmpy) = litt%moss_fines(dcmpy) &
+                  + litt%moss_fines_in(dcmpy)              &
+                  - litt%moss_fines_frag(dcmpy)
+          end if
           do ilyr=1,nlevsoil
              litt%root_fines(dcmpy,ilyr) = litt%root_fines(dcmpy,ilyr) &
                   + litt%root_fines_in(dcmpy,ilyr)      &
@@ -2111,7 +2126,7 @@ contains
                 !
                 ! If we are using the Tree Recruitment Scheme (TRS) with or w/o seedling dynamics
                 if ( any(hlm_regeneration_model == [TRS_regeneration, TRS_no_seedling_dyn]) .and. &
-                     prt_params%allom_dbh_maxheight(pft) > min_max_dbh_for_trees) then
+                     is_trs_tree(pft)) then
 
                    ! Send a fraction of reproductive carbon to litter to account for
                    ! non-seed reproductive carbon (e.g. flowers, fruit, etc.)
@@ -2225,10 +2240,10 @@ contains
     !=====================================================================================
     do pft = 1,numpft
 
-       ! If the TRS is switched off or the pft can't get big enough to be considered a tree
+       ! If the TRS is switched off or the pft is not a tree (it is non-vascular or can't get big enough to be considered a tree)
        ! then use FATES default regeneration.
        if ( hlm_regeneration_model == default_regeneration .or. &
-            prt_params%allom_dbh_maxheight(pft) < min_max_dbh_for_trees ) then
+            is_trs_nontree(pft) ) then
 
           ! Default seed decay (TRS is off)
           litt%seed_decay(pft) = litt%seed(pft) * &
@@ -2240,7 +2255,7 @@ contains
        ! to the seed decay flux. This was added to litt%seed_decay in the previously called SeedIn
        ! subroutine
        if ( any(hlm_regeneration_model == [TRS_regeneration, TRS_no_seedling_dyn]) .and. &
-            prt_params%allom_dbh_maxheight(pft) > min_max_dbh_for_trees ) then
+            is_trs_tree(pft) ) then
 
           litt%seed_decay(pft) = litt%seed_decay(pft) + &! From non-seed reproductive biomass (added in
                ! in the SeedIn subroutine.
@@ -2252,7 +2267,7 @@ contains
        ! If the TRS is switched on with seedling dynamics (hlm_regeneration_model = 2)
        ! then calculate seedling mortality.
        if_trs_germ_decay: if ( hlm_regeneration_model == TRS_regeneration .and. &
-            prt_params%allom_dbh_maxheight(pft) > min_max_dbh_for_trees ) then
+            is_trs_tree(pft) ) then
 
           !----------------------------------------------------------------------
           ! Seedling mortality (flux from seedling pool to litter)
@@ -2360,7 +2375,7 @@ contains
        ! to germination
        if_tfs_or_def: if ( hlm_regeneration_model == default_regeneration .or. &
             hlm_regeneration_model == TRS_no_seedling_dyn .or. &
-            prt_params%allom_dbh_maxheight(pft) < min_max_dbh_for_trees ) then
+            is_trs_nontree(pft) ) then
 
           litt%seed_germ_in(pft) =  min(litt%seed(pft) * EDPftvarcon_inst%germination_rate(pft), &
                max_germination)*years_per_day
@@ -2368,7 +2383,7 @@ contains
           ! If TRS seedling dynamics is switched on we calculate seedling emergence (i.e. germination)
           ! as a pft-specific function of understory light and soil moisture.
        else if ( hlm_regeneration_model == TRS_regeneration .and. &
-            prt_params%allom_dbh_maxheight(pft) > min_max_dbh_for_trees ) then
+            is_trs_tree(pft) ) then
 
           ! Step 1. Calculate how germination rate is modified by understory light
           ! This applies to photoblastic germinators (e.g. many tropical pioneers)
@@ -2489,6 +2504,8 @@ contains
       integer, parameter                :: recruitstatus = 1  ! whether the newly created cohorts are recruited or initialized
       integer                           :: ilayer_seedling_root ! the soil layer at seedling rooting depth
       logical                           :: use_this_pft         ! logical flag for whether or not to allow a given PFT to recruit
+      real(r8)                          :: open_area          ! area of the canopy layer recruits enter not covered by crowns [m2]
+      real(r8)                          :: carea_recruit      ! crown area of one recruit [m2/plant]
       !---------------------------------------------------------------------------
 
       do ft = 1, numpft
@@ -2565,15 +2582,15 @@ contains
             end select
 
             ! calculate live pools
-            call bleaf(dbh, ft, crowndamage, init_recruit_trim, efleaf_coh,    &
+            call bleaf(dbh, ft, crowndamage, recruit_canopy_trim(ft), efleaf_coh,    &
                c_leaf)
-            call bfineroot(dbh, ft, init_recruit_trim, l2fr, effnrt_coh, c_fnrt)
-            call bsap_allom(dbh, ft, crowndamage, init_recruit_trim,           &
+            call bfineroot(dbh, ft, recruit_canopy_trim(ft), l2fr, effnrt_coh, c_fnrt)
+            call bsap_allom(dbh, ft, crowndamage, recruit_canopy_trim(ft),           &
                efstem_coh, a_sapw, c_sapw)
             call bagw_allom(dbh, ft, crowndamage, efstem_coh, c_agw)
             call bbgw_allom(dbh, ft, efstem_coh, c_bgw)
             call bdead_allom(c_agw, c_bgw, c_sapw, ft, c_struct)
-            call bstore_allom(dbh, ft, crowndamage, init_recruit_trim, c_store)
+            call bstore_allom(dbh, ft, crowndamage, recruit_canopy_trim(ft), c_store)
 
             ! cycle through available carbon and nutrients, find the limiting element
             ! to dictate the total number of plants that can be generated
@@ -2618,14 +2635,14 @@ contains
                   ! is everything in the seed_germ pool.
                   if (hlm_regeneration_model == default_regeneration .or.          &
                      hlm_regeneration_model == TRS_no_seedling_dyn .or.            &
-                     prt_params%allom_dbh_maxheight(ft) < min_max_dbh_for_trees) then
+                     is_trs_nontree(ft)) then
 
                      mass_avail = currentPatch%area * currentPatch%litter(el)%seed_germ(ft)
 
                      ! If TRS seedling dynamics is on then calculate the available mass to make new recruits
                      ! as a pft-specific function of light and soil moisture in the seedling layer.
                   else if (hlm_regeneration_model == TRS_regeneration .and.        &
-                     prt_params%allom_dbh_maxheight(ft) > min_max_dbh_for_trees) then
+                     is_trs_tree(ft)) then
 
                      sdlng2sap_par = currentPatch%sdlng2sap_par%GetMean()*     &
                         sec_per_day*megajoules_per_joule
@@ -2662,6 +2679,25 @@ contains
                cohort_n = currentPatch%area*EDPftvarcon_inst%prescribed_recruitment(ft) *  &
                   hlm_freq_day
             endif if_not_prescribed
+
+            ! Moss cover grows only through recruitment, so limit moss recruits to the
+            ! number whose crowns fit in the open area of the canopy layer they enter.
+            ! The layer's capacity is what canopy_structure fills layers to,
+            ! (1 - imperfect_fraction) times the patch area; imperfect_fraction is 0 in
+            ! EDCanopyStructureMod, so the capacity is the patch area. Under full
+            ! competition the layer's crowns include recruits made earlier in this call.
+            !
+            ! Only the seed mass for the recruits actually made is drawn below. Whatever
+            ! the cap leaves stays in the germinated seed pool and decays to litter
+            ! there as any unrecruited seed does. With prescribed physiology and a
+            ! prescribed recruitment rate, by contrast, the whole germinated pool is
+            ! sent out whenever a cohort is made, so there the cap leaves no seed behind.
+            if (prt_params%vascular(ft) == ifalse) then
+               open_area = currentPatch%area - &
+                    CanopyLayerCrownArea(currentPatch, currentSite%spread, currentPatch%NCL_p)
+               call carea_allom(dbh, 1.0_r8, currentSite%spread, ft, crowndamage, carea_recruit)
+               cohort_n = min(cohort_n, MossRecruitCap(open_area, carea_recruit))
+            end if
 
             ! Only bother allocating a new cohort if there is a reasonable amount of it
             any_recruits: if (cohort_n > min_n_safemath) then
@@ -2757,7 +2793,7 @@ contains
 
                call create_cohort(currentSite, currentPatch, ft, cohort_n,     &
                   height, 0.0_r8, dbh, prt, efleaf_coh, effnrt_coh, efstem_coh,  &
-                  leaf_status, recruitstatus, init_recruit_trim, 0.0_r8,       &
+                  leaf_status, recruitstatus, recruit_canopy_trim(ft), 0.0_r8,       &
                   currentPatch%NCL_p, crowndamage, currentSite%spread, bc_in)
 
                ! Note that if hydraulics is on, the number of cohorts may have
@@ -2926,10 +2962,17 @@ contains
 
        do dcmpy=1,ndcmpy
           dcmpy_frac = GetDecompyFrac(pft,leaf_organ,dcmpy)
-          litt%leaf_fines_in(dcmpy) = litt%leaf_fines_in(dcmpy) + &
-               (leaf_m_turnover+repro_m_turnover + &
-               leaf_herbivory * herbivory_element_use_efficiency) * &
-               plant_dens * dcmpy_frac
+          if (prt_params%vascular(pft) == ifalse) then
+             litt%moss_fines_in(dcmpy) = litt%moss_fines_in(dcmpy) + &
+                  (leaf_m_turnover+repro_m_turnover + &
+                  leaf_herbivory * herbivory_element_use_efficiency) * &
+                  plant_dens * dcmpy_frac
+          else
+             litt%leaf_fines_in(dcmpy) = litt%leaf_fines_in(dcmpy) + &
+                  (leaf_m_turnover+repro_m_turnover + &
+                  leaf_herbivory * herbivory_element_use_efficiency) * &
+                  plant_dens * dcmpy_frac
+          end if
 
           dcmpy_frac = GetDecompyFrac(pft,fnrt_organ,dcmpy)
           do ilyr = 1, numlevsoil
@@ -3020,8 +3063,13 @@ contains
        do dcmpy=1,ndcmpy
 
           dcmpy_frac = GetDecompyFrac(pft,leaf_organ,dcmpy)
-          litt%leaf_fines_in(dcmpy) = litt%leaf_fines_in(dcmpy) + &
-               (leaf_m+repro_m) * dead_n * dcmpy_frac
+          if (prt_params%vascular(pft) == ifalse) then
+             litt%moss_fines_in(dcmpy) = litt%moss_fines_in(dcmpy) + &
+                  (leaf_m+repro_m) * dead_n * dcmpy_frac
+          else
+             litt%leaf_fines_in(dcmpy) = litt%leaf_fines_in(dcmpy) + &
+                  (leaf_m+repro_m) * dead_n * dcmpy_frac
+          end if
 
           dcmpy_frac = GetDecompyFrac(pft,fnrt_organ,dcmpy)
           do ilyr = 1, numlevsoil
@@ -3273,6 +3321,11 @@ contains
 
        litt%leaf_fines_frag(dcmpy) = litt%leaf_fines(dcmpy) * &
              years_per_day * SF_val_max_decomp(fuel_classes%dead_leaves()) * fragmentation_scaler(soil_layer_index)
+
+       if (hlm_use_moss == itrue) then
+          litt%moss_fines_frag(dcmpy) = litt%moss_fines(dcmpy) * &
+                years_per_day * SF_val_max_decomp(fuel_classes%dead_moss()) * fragmentation_scaler(soil_layer_index)
+       end if
 
        do ilyr = 1,nlev_eff_decomp
            litt%root_fines_frag(dcmpy,ilyr) = litt%root_fines(dcmpy,ilyr) * &

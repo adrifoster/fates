@@ -50,6 +50,7 @@ module FatesHistoryInterfaceMod
   use FatesHistoryVariableType , only : fates_history_variable_type
   use FatesInterfaceTypesMod        , only : hlm_hio_ignore_val
   use FatesInterfaceTypesMod        , only : hlm_use_planthydro
+  use FatesInterfaceTypesMod        , only : hlm_use_moss
   use FatesInterfaceTypesMod        , only : hlm_use_ed_st3
   use FatesInterfaceTypesMod        , only : hlm_use_cohort_age_tracking
   use FatesInterfaceTypesMod        , only : hlm_use_tree_damage
@@ -126,7 +127,7 @@ module FatesHistoryInterfaceMod
   use FatesSizeAgeTypeIndicesMod, only : get_layersizetype_class_index
   use FatesSizeAgeTypeIndicesMod, only : get_age_class_index
 
-  use FatesFuelClassesMod , only : num_fuel_classes
+  use FatesInterfaceTypesMod, only : num_fuel_classes
   use FatesLitterMod      , only : ncwd
   use FatesConstantsMod   , only : ican_upper
   use FatesConstantsMod   , only : ican_ustory
@@ -479,6 +480,17 @@ module FatesHistoryInterfaceMod
   integer :: ih_fire_fuel_sav_si
   integer :: ih_fire_fuel_mef_si
   integer :: ih_sum_fuel_si
+  integer :: ih_livemoss_fuel_si
+  integer :: ih_moss_fines_si
+  integer :: ih_moss_fwet_liq_si
+  integer :: ih_moss_fwet_tot_si
+  integer :: ih_moss_fwet_soil_liq_si
+  integer :: ih_moss_fwet_soil_tot_si
+  integer :: ih_moss_fwet_canopy_tot_si
+  integer :: ih_moss_fwet_canopy_liq_si
+  integer :: ih_snow_buried_area_si
+  integer :: ih_moss_wetness_scaler_si
+  integer :: ih_moss_height_si
   integer :: ih_rx_burn_window_si
   integer :: ih_rx_intensity_si
   integer :: ih_rx_fracarea_si
@@ -648,6 +660,9 @@ module FatesHistoryInterfaceMod
   integer :: ih_recruitment_si_pft
   integer :: ih_recruitment_cflux_si_pft
   integer :: ih_mortality_si_pft
+  integer :: ih_m2_si_pft
+  integer :: ih_m3_si_pft
+  integer :: ih_m6_si_pft
   integer :: ih_mortality_carbonflux_si_pft
   integer :: ih_hydraulicmortality_carbonflux_si_pft
   integer :: ih_cstarvmortality_carbonflux_si_pft
@@ -657,6 +672,8 @@ module FatesHistoryInterfaceMod
   integer :: ih_cstarvmortality_continuous_carbonflux_si_pft
   integer :: ih_crownarea_si_pft
   integer :: ih_canopycrownarea_si_pft
+  integer :: ih_lai_si_pft
+  integer :: ih_sai_si_pft
   integer :: ih_crownarea_si_cnlf
   integer :: ih_gpp_si_pft
   integer :: ih_npp_si_pft
@@ -672,6 +689,11 @@ module FatesHistoryInterfaceMod
   integer :: ih_meanliqvol_si_pft
   integer :: ih_meansmp_si_pft
   integer :: ih_elong_factor_si_pft
+  integer :: ih_moss_dcum_si_pft
+  integer :: ih_moss_stress_turnover_si_pft
+  integer :: ih_moss_longevity_turnover_si_pft
+  integer :: ih_moss_selfshade_turnover_si_pft
+  integer :: ih_moss_treelai_si_pft
   integer :: ih_nocomp_pftpatchfraction_si_pft
   integer :: ih_nocomp_pftnpatches_si_pft
   integer :: ih_nocomp_pftburnedarea_si_pft
@@ -683,7 +705,6 @@ module FatesHistoryInterfaceMod
   integer :: ih_seeds_in_local_si_pft     ! carbon only
   integer :: ih_ungerm_seed_bank_si_pft   ! carbon only
   integer :: ih_seedling_pool_si_pft      ! carbon only
-  integer :: ih_lai_si_pft
   integer :: ih_clai_si_pft
 
   ! Non-per-ageclass equivalents of per-ageclass variables
@@ -2441,6 +2462,7 @@ contains
     real(r8) :: site_ba            ! Site basal area used for weighting
     real(r8) :: cohort_ba          ! Cohort basal area
     real(r8) :: site_ca            ! Site crown area used for weighting
+    real(r8) :: site_ca_moss       ! Site moss crown area used for weighting
     real(r8) :: store_max          ! Maximum storage capacity for carbon and nutrients
     real(r8) :: sapw_m             ! Sapwood mass (elemental, c,n or p) [kg/plant]
     real(r8) :: struct_m           ! Structural mass ""
@@ -2565,6 +2587,7 @@ contains
 
          site_ba = 0._r8
          site_ca = 0._r8
+         site_ca_moss = 0._r8
 
          call this%zero_site_hvars(sites(s),upfreq_in=group_dyna_simple)
          
@@ -2791,6 +2814,11 @@ contains
             hio_fire_fuel_mef_si(io_si)        = hio_fire_fuel_mef_si(io_si) + cpatch%fuel%MEF_notrunks * cpatch%area * AREA_INV
             hio_sum_fuel_si(io_si)             = hio_sum_fuel_si(io_si) + cpatch%fuel%non_trunk_loading * cpatch%area * AREA_INV
 
+            if (hlm_use_moss == itrue) then
+               this%hvars(ih_livemoss_fuel_si)%r81d(io_si) = this%hvars(ih_livemoss_fuel_si)%r81d(io_si) + &
+                    cpatch%livemoss * cpatch%area * AREA_INV
+            end if
+
             hio_nonrx_intensity_fracarea_product_si(io_si) = hio_nonrx_intensity_fracarea_product_si(io_si) + &
                  cpatch%nonrx_FI * cpatch%nonrx_frac_burnt * cpatch%area * AREA_INV * J_per_kJ
            
@@ -2807,12 +2835,19 @@ contains
             ! Sum up all output fluxes (fragmentation) kgC/m2/day -> kgC/m2/s
             hio_litter_out_si(io_si) = hio_litter_out_si(io_si) + &
                  (sum(litt%leaf_fines_frag(:)) + &
+                 sum(litt%moss_fines_frag(:)) + &
                  sum(litt%root_fines_frag(:,:)) + &
                  sum(litt%ag_cwd_frag(:)) + &
                  sum(litt%bg_cwd_frag(:,:)) + &
                  sum(litt%seed_decay(:)) + &
                  sum(litt%seed_germ_decay(:))) * &
                  patch_fracarea * days_per_sec
+
+            ! Sum up the dead moss (duff) litter pool [kgC/m2]
+            if (hlm_use_moss == itrue) then
+               this%hvars(ih_moss_fines_si)%r81d(io_si) = this%hvars(ih_moss_fines_si)%r81d(io_si) + &
+                    sum(litt%moss_fines(:)) * patch_fracarea
+            end if
 
             ! Sum up total seed bank (germinated and ungerminated)
             hio_seed_bank_si(io_si) = hio_seed_bank_si(io_si) + &
@@ -3057,6 +3092,20 @@ contains
                   
                end if notnew
 
+               ! Crown-area weighted mean moss height, normalized below by the moss
+               ! crown area rather than by site area, so that the number stays a height
+               ! instead of a height diluted by everything that is not moss. Accumulated
+               ! outside the notnew block above, unlike FATES_CA_WEIGHTED_HEIGHT, so
+               ! that a moss patch reports a height on the day it is recruited.
+               if (hlm_use_moss == itrue) then
+                  if (prt_params%vascular(ft) == ifalse) then
+                     this%hvars(ih_moss_height_si)%r81d(io_si) = &
+                          this%hvars(ih_moss_height_si)%r81d(io_si) + &
+                          ccohort%height * ccohort%c_area / m2_per_ha
+                     site_ca_moss = site_ca_moss + ccohort%c_area / m2_per_ha
+                  end if
+               end if
+
                if (ccohort%canopy_layer .eq. 1) then
                   hio_canopy_biomass_si(io_si) = hio_canopy_biomass_si(io_si) + n_perm2 * total_m
                else
@@ -3099,6 +3148,12 @@ contains
          if ( site_ba .gt. nearzero ) then
             hio_ba_weighted_height_si(io_si) = hio_ba_weighted_height_si(io_si)/site_ba
          endif
+
+         ! Normalize crown-area weighted moss height
+         if (site_ca_moss > nearzero) then
+            this%hvars(ih_moss_height_si)%r81d(io_si) = &
+                 this%hvars(ih_moss_height_si)%r81d(io_si)/site_ca_moss
+         end if
          
          elloop2: do el = 1, num_elements
             if( element_list(el).eq.carbon12_element )then
@@ -3193,6 +3248,8 @@ contains
     integer  :: iscag_anthrodist  ! what is the equivalent age class for
                                   ! time-since-anthropogenic-disturbance of secondary forest
     real(r8) :: patch_fracarea  ! Fraction of area for this patch
+    real(r8) :: area_veg_btran  ! summed area of the non-bareground patches that the
+                                ! per-PFT btran sample is weighted over [m2]
     real(r8) :: frac_canopy_in_bin  ! fraction of a leaf's canopy that is within a given height bin
     real(r8) :: binbottom,bintop    ! edges of height bins
     integer  :: height_bin_max, height_bin_min   ! which height bin a given cohort's canopy is in
@@ -3216,7 +3273,9 @@ contains
     real(r8) :: storec_understory_scpf(numpft*nlevsclass)
     real(r8) :: a_sapw ! sapwood area [m^2]
     real(r8) :: c_sapw ! sapwood biomass [kgC]
-    
+    real(r8) :: moss_treelai_ca_pft(numpft) ! crown area of moss cohorts not new today, the weight of
+                                            ! their self-shading LAI [m2 crown/m2 land]
+
     integer  :: i_dist, j_dist
      
     type(elem_diag_type), pointer :: elflux_diags
@@ -3234,6 +3293,9 @@ contains
          hio_seeds_out_gc_si_pft => this%hvars(ih_seeds_out_gc_si_pft)%r82d, &
          hio_seeds_in_gc_si_pft  => this%hvars(ih_seeds_in_gc_si_pft)%r82d, &
          hio_mortality_si_pft    => this%hvars(ih_mortality_si_pft)%r82d, &
+         hio_m2_si_pft           => this%hvars(ih_m2_si_pft)%r82d, &
+         hio_m3_si_pft           => this%hvars(ih_m3_si_pft)%r82d, &
+         hio_m6_si_pft           => this%hvars(ih_m6_si_pft)%r82d, &
          hio_mortality_carbonflux_si_pft  => this%hvars(ih_mortality_carbonflux_si_pft)%r82d, &
          hio_cstarvmortality_carbonflux_si_pft  => this%hvars(ih_cstarvmortality_carbonflux_si_pft)%r82d, &
          hio_impactmortality_carbonflux_si_pft  => this%hvars(ih_impactmortality_carbonflux_si_pft)%r82d, &
@@ -3242,6 +3304,8 @@ contains
          hio_firemortality_carbonflux_si_pft  => this%hvars(ih_firemortality_carbonflux_si_pft)%r82d, &
          hio_crownarea_si_pft    => this%hvars(ih_crownarea_si_pft)%r82d, &
          hio_canopycrownarea_si_pft  => this%hvars(ih_canopycrownarea_si_pft)%r82d, &
+         hio_lai_si_pft  => this%hvars(ih_lai_si_pft)%r82d, &
+         hio_sai_si_pft  => this%hvars(ih_sai_si_pft)%r82d, &
          hio_gpp_si_pft  => this%hvars(ih_gpp_si_pft)%r82d, &
          hio_npp_si_pft  => this%hvars(ih_npp_si_pft)%r82d, &
          hio_fragmentation_scaler_sl  => this%hvars(ih_fragmentation_scaler_sl)%r82d,  &
@@ -3423,7 +3487,6 @@ contains
              hio_seedling_pool_si_pft             => this%hvars(ih_seedling_pool_si_pft)%r82d, &
              hio_seeds_in_si_pft                  => this%hvars(ih_seeds_in_si_pft)%r82d, &
              hio_seeds_in_local_si_pft            => this%hvars(ih_seeds_in_local_si_pft)%r82d, &
-             hio_lai_si_pft                       => this%hvars(ih_lai_si_pft)%r82d, &
              hio_clai_si_pft                   => this%hvars(ih_clai_si_pft)%r82d, &
              hio_disturbance_rate_si_lulu         => this%hvars(ih_disturbance_rate_si_lulu)%r82d, &
              hio_cstarvmortality_continuous_carbonflux_si_pft  => this%hvars(ih_cstarvmortality_continuous_carbonflux_si_pft)%r82d, &
@@ -3457,6 +3520,7 @@ contains
              storep_understory_scpf(:) = 0._r8
              storec_canopy_scpf(:) = 0._r8
              storec_understory_scpf(:) = 0._r8
+             moss_treelai_ca_pft(:) = 0._r8
              
              do i_dist = 1, n_landuse_cats
                 do j_dist = 1, n_landuse_cats
@@ -3527,11 +3591,37 @@ contains
              end do
 
              ! Loop through patches to sum up diagonistics
+             area_veg_btran = 0._r8
              cpatch => sites(s)%oldest_patch
              patchloop: do while(associated(cpatch))
 
                 hio_fracarea_si(io_si) = hio_fracarea_si(io_si) &
                      + cpatch%area * AREA_INV
+
+                ! Sample of each PFT's transpiration wetness factor. btran_ft is stored
+                ! per patch but is really a site-level quantity: btran_ed builds it from
+                ! site-level boundary conditions and a root profile that depends only on
+                ! the PFT, with nothing patch-specific entering, so every vegetated patch
+                ! carries the same value. The bareground patch is skipped in btran_ed and
+                ! so keeps its initialized zero, which is why it is excluded here too.
+                ! Area-weighting over the vegetated patches and normalizing by that same
+                ! area below therefore return btran_ft(ft) to within a few ULP in every
+                ! case, the single-vegetated-patch case included: multiplying by an area
+                ! and dividing by the same area is not the identity in floating point,
+                ! and differs by 1 ULP for roughly one area-and-btran pair in nine. So
+                ! the reader needs no divide-by-cover.
+                !
+                ! A site with no vegetated patch at all reports zero, which reads no
+                ! differently from btran having genuinely gone to zero.  That is what
+                ! every other per-PFT variable in this output group does with the case,
+                ! none of them flagging it, so this one is not made an exception.
+                if (cpatch%nocomp_pft_label .ne. nocomp_bareground) then
+                   area_veg_btran = area_veg_btran + cpatch%area
+                   do ft = 1,numpft
+                      hio_btran_si_pft(io_si,ft) = hio_btran_si_pft(io_si,ft) + &
+                           cpatch%btran_ft(ft) * cpatch%area
+                   end do
+                end if
 
                 ! ignore land use info on nocomp bareground (where landuse label = 0)
                 if (cpatch%land_use_label .gt. nocomp_bareground_land) then 
@@ -3572,9 +3662,6 @@ contains
 
                    if(cpatch%nocomp_pft_label.ne.nocomp_bareground)then
 
-                      hio_btran_si_pft(io_si,ft) = hio_btran_si_pft(io_si,ft) + &
-                           cpatch%btran_ft(ft) * cpatch%area * AREA_INV
-                      
                       ! 24hr mean btran
                       hio_meanbtran24_si_pft(io_si,ft) = hio_meanbtran24_si_pft(io_si,ft) + &
                            cpatch%btran24_ft(ft)%p%GetMean() * cpatch%area * AREA_INV
@@ -3669,9 +3756,6 @@ contains
 
                          hio_clai_si_pft(io_si,ft) = hio_clai_si_pft(io_si,ft) + &
                               (ccohort%n * AREA_INV) * leaf_m *g_per_kg * prt_params%slatop(ft) ! n/m2 * kg/n g/kg m2/g = 1/m2 m2
-
-                         hio_lai_si_pft(io_si,ft) = hio_lai_si_pft(io_si,ft) + &
-                            ccohort%treelai*ccohort%c_area  * AREA_INV 
 
                          hio_storebiomass_si_pft(io_si,ft) = hio_storebiomass_si_pft(io_si,ft) + &
                               (ccohort%n * AREA_INV) * store_m
@@ -4025,6 +4109,14 @@ contains
 
                         hio_nplant_si_scls(io_si,scls) = hio_nplant_si_scls(io_si,scls) + ccohort%n / m2_per_ha
 
+                        ! PFT-level leaf and stem area index, summed over every canopy layer
+                        ! and size class. Per m2 land area; dividing by the PFT crown area
+                        ! recovers the per m2 crown area quantities treelai and treesai.
+                        hio_lai_si_pft(io_si,ft) = hio_lai_si_pft(io_si,ft) + &
+                             ccohort%treelai*ccohort%c_area * AREA_INV
+                        hio_sai_si_pft(io_si,ft) = hio_sai_si_pft(io_si,ft) + &
+                             ccohort%treesai*ccohort%c_area * AREA_INV
+
                         ! update SCPF/SCLS- and canopy/subcanopy- partitioned quantities
                         canlayer: if (ccohort%canopy_layer .eq. 1) then
                            hio_bstor_canopy_si_scpf(io_si,scpf) = hio_bstor_canopy_si_scpf(io_si,scpf) + &
@@ -4301,6 +4393,36 @@ contains
                            ccohort%c_area / AREA
                    end do
 
+                   ! Moss leaf-loss state. The stress-day count is summed weighted by plant
+                   ! number here and divided by the plant count after the patch loop.
+                   ! The leaf losses were saved by the day's turnover, since leaf has
+                   ! changed since then.
+                   ! So was the LAI the self-shading loss read, since treelai has been
+                   ! recomputed. It is summed weighted by crown area and divided by that
+                   ! crown area after the patch loop, skipping cohorts created today, which
+                   ! have not been through turnover yet.
+                   if (hlm_use_moss == itrue) then
+                      if (prt_params%vascular(ft) == ifalse) then
+                         this%hvars(ih_moss_dcum_si_pft)%r82d(io_si,ft) = &
+                              this%hvars(ih_moss_dcum_si_pft)%r82d(io_si,ft) + n_perm2 * ccohort%d_cum
+                         this%hvars(ih_moss_stress_turnover_si_pft)%r82d(io_si,ft) = &
+                              this%hvars(ih_moss_stress_turnover_si_pft)%r82d(io_si,ft) + &
+                              n_perm2 * ccohort%moss_stress_turnover / sec_per_day
+                         this%hvars(ih_moss_longevity_turnover_si_pft)%r82d(io_si,ft) = &
+                              this%hvars(ih_moss_longevity_turnover_si_pft)%r82d(io_si,ft) + &
+                              n_perm2 * ccohort%moss_longevity_turnover / sec_per_day
+                         this%hvars(ih_moss_selfshade_turnover_si_pft)%r82d(io_si,ft) = &
+                              this%hvars(ih_moss_selfshade_turnover_si_pft)%r82d(io_si,ft) + &
+                              n_perm2 * ccohort%moss_selfshade_turnover / sec_per_day
+                         if (.not. ccohort%isnew) then
+                            this%hvars(ih_moss_treelai_si_pft)%r82d(io_si,ft) = &
+                                 this%hvars(ih_moss_treelai_si_pft)%r82d(io_si,ft) + &
+                                 ccohort%moss_selfshade_lai * ccohort%c_area * AREA_INV
+                            moss_treelai_ca_pft(ft) = moss_treelai_ca_pft(ft) + ccohort%c_area * AREA_INV
+                         end if
+                      end if
+                   end if
+
                    ccohort => ccohort%taller
                 enddo cohortloop ! cohort loop
 
@@ -4379,6 +4501,29 @@ contains
 
                 cpatch => cpatch%younger
              end do patchloop !patch loop
+
+             ! Normalize the btran sample by the vegetated area it was weighted over
+             if (area_veg_btran > nearzero) then
+                do ft = 1,numpft
+                   hio_btran_si_pft(io_si,ft) = hio_btran_si_pft(io_si,ft) / area_veg_btran
+                end do
+             end if
+
+             ! Turn the moss stress-day sum into a mean over moss plants. A PFT with no
+             ! plants on the site keeps its zero rather than dividing zero by zero.
+             ! The same goes for the moss self-shading LAI and its crown area.
+             if (hlm_use_moss == itrue) then
+                do ft = 1,numpft
+                   if (prt_params%vascular(ft) == ifalse .and. hio_nindivs_si_pft(io_si,ft) > nearzero) then
+                      this%hvars(ih_moss_dcum_si_pft)%r82d(io_si,ft) = &
+                           this%hvars(ih_moss_dcum_si_pft)%r82d(io_si,ft) / hio_nindivs_si_pft(io_si,ft)
+                   end if
+                   if (prt_params%vascular(ft) == ifalse .and. moss_treelai_ca_pft(ft) > nearzero) then
+                      this%hvars(ih_moss_treelai_si_pft)%r82d(io_si,ft) = &
+                           this%hvars(ih_moss_treelai_si_pft)%r82d(io_si,ft) / moss_treelai_ca_pft(ft)
+                   end if
+                end do
+             end if
 
              ! pass the cohort termination mortality as a flux to the history, and then reset the termination mortality buffer
              ! note there are various ways of reporting the total mortality, so pass to these as well
@@ -4613,6 +4758,18 @@ contains
                            this%hvars(ih_m11_si_scpf)%r82d(io_si,i_scpf)
                    end if
 
+                   ! Individual mortality types that are also reported per PFT alone.
+                   ! Summing the size-resolved diagnostic here keeps each of these
+                   ! identical to its SZPF counterpart summed over size, by construction.
+                   hio_m2_si_pft(io_si,ft) = hio_m2_si_pft(io_si,ft) + &
+                        hio_m2_si_scpf(io_si,i_scpf)
+
+                   hio_m3_si_pft(io_si,ft) = hio_m3_si_pft(io_si,ft) + &
+                        hio_m3_si_scpf(io_si,i_scpf)
+
+                   hio_m6_si_pft(io_si,ft) = hio_m6_si_pft(io_si,ft) + &
+                        hio_m6_si_scpf(io_si,i_scpf)
+
                 end do
              end do
 
@@ -4677,6 +4834,7 @@ contains
                    ! Sum up all output fluxes (fragmentation)
                    hio_litter_out_elem(io_si,el) = hio_litter_out_elem(io_si,el) + &
                         (sum(litt%leaf_fines_frag(:)) + &
+                        sum(litt%moss_fines_frag(:)) + &
                         sum(litt%root_fines_frag(:,:)) + &
                         sum(litt%ag_cwd_frag(:)) + &
                         sum(litt%bg_cwd_frag(:,:)) + &
@@ -4707,7 +4865,7 @@ contains
                         sum(litt%bg_cwd(:,:)) * cpatch%area / m2_per_ha
 
                    hio_fines_ag_elem(io_si,el) = hio_fines_ag_elem(io_si,el) + &
-                        sum(litt%leaf_fines(:)) * cpatch%area / m2_per_ha
+                        (sum(litt%leaf_fines(:)) + sum(litt%moss_fines(:))) * cpatch%area / m2_per_ha
 
                    hio_fines_bg_elem(io_si,el) = hio_fines_bg_elem(io_si,el) + &
                         sum(litt%root_fines(:,:)) * cpatch%area / m2_per_ha
@@ -5297,6 +5455,7 @@ contains
      ! FATES_GPP is updated here, but not FATES_GPP_AP.
      ! ---------------------------------------------------------------------------------
 
+    use EDCanopyStructureMod, only : calc_areaindex_unfloored
     !
     ! Arguments
     class(fates_history_interface_type)                 :: this
@@ -5317,6 +5476,7 @@ contains
     real(r8) :: n_perm2             ! number of plants per square meter
     real(r8) :: sum_area_rad        ! sum of patch canopy areas
     real(r8),allocatable :: age_area_rad(:)
+    real(r8) :: exposed_vai, total_vai  ! exposed and total vegetative area index (LAI+SAI) [m2 m-2]
 
     type(fates_patch_type),pointer  :: cpatch
     type(fates_cohort_type),pointer :: ccohort
@@ -5385,6 +5545,39 @@ contains
             end if
             cpatch => cpatch%younger
          end do
+
+         if (hlm_use_moss == itrue) then
+            cpatch => sites(s)%oldest_patch
+            do while(associated(cpatch))
+               ! Area-weighted so bareground patch area -- where the proxy is not diagnosed and stays 0 -- dilutes the site mean.
+               this%hvars(ih_moss_fwet_liq_si)%r81d(io_si) = this%hvars(ih_moss_fwet_liq_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_liq * cpatch%area * AREA_INV
+               this%hvars(ih_moss_fwet_tot_si)%r81d(io_si) = this%hvars(ih_moss_fwet_tot_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_tot * cpatch%area * AREA_INV
+               this%hvars(ih_moss_fwet_soil_liq_si)%r81d(io_si) = this%hvars(ih_moss_fwet_soil_liq_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_soil_liq * cpatch%area * AREA_INV
+               this%hvars(ih_moss_fwet_soil_tot_si)%r81d(io_si) = this%hvars(ih_moss_fwet_soil_tot_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_soil_tot * cpatch%area * AREA_INV
+               this%hvars(ih_moss_fwet_canopy_tot_si)%r81d(io_si) = this%hvars(ih_moss_fwet_canopy_tot_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_canopy_tot * cpatch%area * AREA_INV
+               this%hvars(ih_moss_fwet_canopy_liq_si)%r81d(io_si) = this%hvars(ih_moss_fwet_canopy_liq_si)%r81d(io_si) + &
+                    cpatch%fwet_moss_canopy_liq * cpatch%area * AREA_INV
+               this%hvars(ih_moss_wetness_scaler_si)%r81d(io_si) = this%hvars(ih_moss_wetness_scaler_si)%r81d(io_si) + &
+                    cpatch%MossWetnessScaler() * cpatch%area * AREA_INV
+               ! Snow-buried criterion; must match the one UpdateMossWetness passes to UpdateMossFwetLiq/UpdateMossFwetTot.
+               if (cpatch%nocomp_pft_label /= nocomp_bareground) then
+                  exposed_vai = calc_areaindex_unfloored(cpatch,'elai') + &
+                       calc_areaindex_unfloored(cpatch,'esai')
+                  total_vai = calc_areaindex_unfloored(cpatch,'tlai') + &
+                       calc_areaindex_unfloored(cpatch,'tsai')
+                  if (exposed_vai <= 0._r8 .and. total_vai > 0._r8) then
+                     this%hvars(ih_snow_buried_area_si)%r81d(io_si) = this%hvars(ih_snow_buried_area_si)%r81d(io_si) + &
+                          cpatch%area * AREA_INV
+                  end if
+               end if
+               cpatch => cpatch%younger
+            end do
+         end if
 
          sum_area_rad = sum(age_area_rad(:))
 
@@ -6936,6 +7129,28 @@ contains
             use_default=trim(drop_in_sp), avgflag='A', vtype=site_r8, hlms='CLM:ALM',     &
             upfreq=group_dyna_simple, ivar=ivar, initialize=initialize_variables,                 &
             index = ih_sum_fuel_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_LIVEMOSS_FUEL', units='kg m-2',    &
+            long='live moss fuel loading in kg carbon per m2 land area',        &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_dyna_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_livemoss_fuel_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FINES', units='kg m-2',       &
+            long='dead moss (duff) litter in kg carbon per m2 land area',       &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_dyna_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fines_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_HEIGHT', units='m',       &
+            long='moss height (crown-area weighted mean over moss cohorts)', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_dyna_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_height_si)
+
        ! Litter Variables
 
        call this%set_history_var(vname='FATES_LITTER_IN', units='kg m-2 s-1',     &
@@ -7530,6 +7745,18 @@ contains
                hlms='CLM:ALM', upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables, &
                index=ih_canopycrownarea_si_pft)
 
+          call this%set_history_var(vname='FATES_LAI_PF', units='m2 m-2',           &
+               long='total PFT-level leaf area index (LAI) per m2 land area',       &
+               use_default='active', avgflag='A', vtype=site_pft_r8,               &
+               hlms='CLM:ALM', upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables, &
+               index=ih_lai_si_pft)
+
+          call this%set_history_var(vname='FATES_SAI_PF', units='m2 m-2',           &
+               long='total PFT-level stem area index (SAI) per m2 land area',       &
+               use_default='active', avgflag='A', vtype=site_pft_r8,               &
+               hlms='CLM:ALM', upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables, &
+               index=ih_sai_si_pft)
+
           call this%set_history_var(vname='FATES_GPP_PF', units='kg m-2 s-1',        &
                long='total PFT-level GPP in kg carbon per m2 land area per second',  &
                use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM', &
@@ -7611,11 +7838,23 @@ contains
                upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,                 &
                index=ih_mortality_si_pft)
 
-           call this%set_history_var(vname='FATES_LAI_PF', units='m2 m-2',          &
-               long='total PFT-level leaf area index',    &
-               use_default=trim(drop_in_sp), avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM', &
+          call this%set_history_var(vname='FATES_MORTALITY_HYDRAULIC_PF', units='m-2 yr-1', &
+               long='hydraulic mortality by pft in number of plants per m2 per year', &
+               use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM', &
                upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,                 &
-               index=ih_lai_si_pft)
+               index=ih_m2_si_pft)
+
+          call this%set_history_var(vname='FATES_MORTALITY_CSTARV_PF', units='m-2 yr-1', &
+               long='carbon starvation mortality by pft in number of plants per m2 per year (both continuous and termination)', &
+               use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM', &
+               upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,                 &
+               index=ih_m3_si_pft)
+
+          call this%set_history_var(vname='FATES_MORTALITY_TERMINATION_PF', units='m-2 yr-1', &
+               long='termination mortality (excluding C-starvation) by pft in number of plants per m2 per year', &
+               use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM', &
+               upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,                 &
+               index=ih_m6_si_pft)
 
            call this%set_history_var(vname='FATES_LAI_FROM_SLA_PF', units='m2 m-2',          &
                long='total PFT-level leaf area index calculated from biomas and slatop',    &
@@ -7659,13 +7898,6 @@ contains
                upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,                 &
                index=ih_leafon_si_pft)
           
-          call this%set_history_var(vname='FATES_BTRAN_PF',                          &
-		units='1',                                                               &
-		long='PFT-level mean transpiration wetness factor (btran)',         &
-		use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM',    &
-		upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,                    &
-		index=ih_btran_si_pft)
-          
           call this%set_history_var(vname='FATES_MEANBTRAN24_PF',                       &
                units='1',                                                               &
                long='PFT-level 24hr mean transpiration wetness factor (btran)',         &
@@ -7700,6 +7932,67 @@ contains
                use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM',    &
                upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,                    &
                index=ih_elong_factor_si_pft)
+
+          ! TODO: Before merge, change these to default 'inactive'
+          ! Modeled on FATES_ELONG_FACTOR_PF, and deliberately not on FATES_BTRAN_SZPF:
+          ! that field is filled from ccohort_hydr%btran and so is identically zero
+          ! unless FATES-Hydro is on, which use_fates_moss forbids.
+          !
+          ! Registered unconditionally, and filled for every PFT whether or not that PFT
+          ! is present at the site: btran_ed computes btran_ft over 1:numpft regardless
+          ! of what is growing there.
+          call this%set_history_var(vname='FATES_BTRAN_PF',                             &
+               units='1',                                                               &
+               long='PFT-level transpiration wetness factor (btran), sampled once '//   &
+               'daily at the dynamics call - the cadence and the moment at which '//    &
+               'hydraulic-failure mortality reads it - and not a diurnal mean',         &
+               use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM',    &
+               upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,    &
+               index=ih_btran_si_pft)
+
+          ! TODO: Before merge, change these to default 'inactive'
+          call this%set_history_var(vname='FATES_MOSS_DCUM_PF', units='days',          &
+               long='consecutive days with NPP at or below zero, mean over moss '//   &
+               'plants (non-vascular PFTs only)',                                      &
+               use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM',    &
+               upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,    &
+               index=ih_moss_dcum_si_pft)
+
+          ! TODO: Before merge, change these to default 'inactive'
+          call this%set_history_var(vname='FATES_MOSS_STRESS_TURNOVER_PF',              &
+               units='kg m-2 s-1',                                                      &
+               long='moss leaf turnover from prolonged carbon stress in kg carbon '//   &
+               'per m2 land area per second (non-vascular PFTs only)',                  &
+               use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM',    &
+               upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,    &
+               index=ih_moss_stress_turnover_si_pft)
+
+          ! TODO: Before merge, change these to default 'inactive'
+          call this%set_history_var(vname='FATES_MOSS_LONGEVITY_TURNOVER_PF',           &
+               units='kg m-2 s-1',                                                      &
+               long='moss leaf turnover from leaf longevity alone in kg carbon '//      &
+               'per m2 land area per second (non-vascular PFTs only)',                  &
+               use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM',    &
+               upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,    &
+               index=ih_moss_longevity_turnover_si_pft)
+
+          ! TODO: Before merge, change these to default 'inactive'
+          call this%set_history_var(vname='FATES_MOSS_SELFSHADE_TURNOVER_PF',           &
+               units='kg m-2 s-1',                                                      &
+               long='moss leaf turnover from self-shading in kg carbon '//              &
+               'per m2 land area per second (non-vascular PFTs only)',                  &
+               use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM',    &
+               upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,    &
+               index=ih_moss_selfshade_turnover_si_pft)
+
+          ! TODO: Before merge, change these to default 'inactive'
+          call this%set_history_var(vname='FATES_MOSS_TREELAI_PF', units='m2 m-2',      &
+               long='leaf area per crown area read by moss self-shading turnover, '//  &
+               'crown-area-weighted mean over moss cohorts not created that day '//    &
+               '(non-vascular PFTs only)',                                              &
+               use_default='active', avgflag='A', vtype=site_pft_r8, hlms='CLM:ALM',    &
+               upfreq=group_dyna_complx, ivar=ivar, initialize=initialize_variables,    &
+               index=ih_moss_treelai_si_pft)
 
           nocomp_if: if (hlm_use_nocomp .eq. itrue) then
              call this%set_history_var(vname='FATES_NOCOMP_NPATCHES_PF', units='',      &
@@ -9374,6 +9667,73 @@ contains
 
 
     if_hifrq0: if(hlm_hist_level_hifrq>0) then
+
+       ! Moss
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_LIQ', units='1',       &
+            long='moss wetness proxy from liquid water: the wetter of top soil layer liquid saturation and '// &
+                 'canopy liquid water as fraction of capacity; drives moss photosynthetic capacity and respiration', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_liq_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_TOT', units='1',       &
+            long='moss wetness proxy from total (liquid plus ice/snow) water: the wetter of top soil layer total '// &
+                 'saturation and canopy water as fraction of capacity; drives moss fuel moisture', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_tot_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_SOIL_LIQ', units='1',       &
+            long='top soil layer liquid-water saturation ingredient of the liquid moss wetness proxy', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_soil_liq_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_SOIL_TOT', units='1',       &
+            long='top soil layer total-water (liquid plus ice) saturation ingredient of the total moss wetness proxy', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_soil_tot_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_CANOPY_TOT', units='1',       &
+            long='canopy total (snow+liquid) water as fraction of capacity; ingredient of the total moss wetness proxy; '// &
+                 'drives moss CO2 water film', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_canopy_tot_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_MOSS_FWET_CANOPY_LIQ', units='1',       &
+            long='canopy liquid water as fraction of capacity; ingredient of the liquid moss wetness proxy', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_fwet_canopy_liq_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       call this%set_history_var(vname='FATES_SNOW_BURIED_AREA', units='m2 m-2',       &
+            long='area fraction of non-bareground patches whose vegetation is entirely snow-buried (no exposed leaf or stem area, some leaf or stem area)', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_snow_buried_area_si)
+
+       ! TODO: Before merge, change these to default 'inactive'
+       ! The long name says which consumers the scaler governs and which it does not, on
+       ! purpose. The scaler follows the liquid proxy fwet_moss_liq and governs moss
+       ! photosynthetic capacity and respiration, but not the moss CO2 water film or moss
+       ! fuel moisture, and nothing else in the history file would tell a reader that.
+       call this%set_history_var(vname='FATES_MOSS_WETNESS_SCALER', units='1',       &
+            long='moss wetness scaler from the liquid-water proxy, applied to photosynthetic capacity and, '// &
+                 'unless hlm_moss_scale_resp_by_fwet is false, leaf maintenance respiration; '// &
+                 'not to CO2 film or fuel moisture', &
+            use_default='active', avgflag='A', vtype=site_r8, hlms='CLM:ALM', &
+            upfreq=group_hifr_simple, ivar=ivar, initialize=initialize_variables,               &
+            index = ih_moss_wetness_scaler_si)
 
        ! Canopy Resistance
 

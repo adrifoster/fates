@@ -11,7 +11,8 @@ module FatesTestFireMod
   use FatesUnitTestIOMod,  only : OpenNCFile, GetVar, CloseNCFile, RegisterNCDims
   use FatesUnitTestIOMod,  only : RegisterVar, EndNCDef, WriteVar
   use FatesUnitTestIOMod,  only : type_double, type_int, type_char
-  use FatesFuelClassesMod, only : num_fuel_classes
+  use FatesInterfaceTypesMod, only : num_fuel_classes
+  use FatesFuelClassesMod, only : fuel_classes
   use SyntheticFuelModels, only : fuel_models_array_class
   use SFParamsMod,         only : SF_val_CWD_frac
   use FatesFuelMod,        only : fuel_type
@@ -45,6 +46,8 @@ module FatesTestFireMod
       real(r8) :: small_branch_litter ! small branch litter [kg/m2]
       real(r8) :: large_branch_litter ! large branch litter [kg/m2]
       real(r8) :: grass_litter        ! grass litter [kg/m2]
+      real(r8) :: moss_litter         ! live moss litter [kg/m2]
+      real(r8) :: dead_moss_litter    ! dead moss litter [kg/m2]
       
 
       ! get fuel model position in array
@@ -61,13 +64,16 @@ module FatesTestFireMod
         (SF_val_CWD_frac(2) + SF_val_CWD_frac(3))
         
       grass_litter = fuel_model_array%fuel_models(i)%live_herb_loading
+      moss_litter = fuel_model_array%fuel_models(i)%live_moss_loading
+      dead_moss_litter = fuel_model_array%fuel_models(i)%dead_moss_loading
       
       fuel_name = fuel_model_array%fuel_models(i)%fuel_model_name
       fuel_carrier = fuel_model_array%fuel_models(i)%carrier
       
       call fuel%UpdateLoading(leaf_litter, twig_litter, small_branch_litter,    &
-        large_branch_litter, 0.0_r8, grass_litter)
+        large_branch_litter, 0.0_r8, grass_litter, moss_litter, dead_moss_litter)
       
+
     end subroutine SetUpFuel
 
     !=====================================================================================
@@ -132,6 +138,7 @@ module FatesTestFireMod
       
       ! LOCALS:
       integer, allocatable :: time_index(:) ! array of time index
+      integer, allocatable :: litter_index(:) ! array of litter class index
       integer              :: ncid         ! netcdf id
       integer              :: i            ! looping index
       character(len=20)    :: dim_names(3) ! dimension names
@@ -147,10 +154,16 @@ module FatesTestFireMod
       integer              :: moistID
       integer              :: cID, mefID
       
-      ! create pft indices
+      ! create time indices
       allocate(time_index(nsteps))
       do i = 1, nsteps
         time_index(i) = i
+      end do
+
+      ! create litter class indices
+      allocate(litter_index(num_fuel_classes))
+      do i = 1, num_fuel_classes
+        litter_index(i) = i
       end do
       
       ! dimension names
@@ -261,7 +274,7 @@ module FatesTestFireMod
 
       ! write out data
       call WriteVar(ncid, timeID, time_index)
-      call WriteVar(ncid, litterID, (/1, 2, 3, 4, 5, 6/))
+      call WriteVar(ncid, litterID, litter_index)
       call WriteVar(ncid, modID, fuel_models(:))
       call WriteVar(ncid, cID, carriers(:))
       call WriteVar(ncid, tempID, temp_degC(:))

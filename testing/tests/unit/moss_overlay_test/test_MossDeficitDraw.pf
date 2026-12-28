@@ -1,0 +1,471 @@
+module test_MossDeficitDraw
+  !
+  ! DESCRIPTION:
+  !   Tests how phase 1 of PRTAllometricCarbonMod's DailyPRTAllometricCarbon pays a
+  !   negative carbon balance. A vascular cohort pays it from storage. A moss cohort has
+  !   no storage (its storage cushion is zero), so it must pay from leaf instead, never
+  !   drawing leaf below FatesConstantsMod's moss_leaf_floor, and must move dbh with the
+  !   leaf it has left so that dbh stays on the moss leaf-dbh identity,
+  !   dbh = leaf/(d2bl1/c2b). Whatever the floor leaves unpaid goes to storage as for
+  !   any other plant. A positive balance must leave moss leaf alone in phase 1, and a
+  !   grass mirror checks that a vascular deficit is still paid from storage.
+  !
+  !   Phase 1 is called alone. Turnover is zeroed after the pools are set, so that no
+  !   leaf or fine-root replacement draws on the balance first. Each test also runs
+  !   PARTEH's own mass check, which calls endrun, and so fails the test, if any pool's
+  !   change differs from its recorded fluxes, and asserts that leaf, storage and the
+  !   balance together hold the carbon they started with.
+  !
+  use FatesConstantsMod,     only : r8 => fates_r8
+  use FatesConstantsMod,     only : ifalse, itrue
+  use FatesConstantsMod,     only : leaves_on
+  use FatesConstantsMod,     only : moss_leaf_floor
+  use FatesCohortMod,        only : fates_cohort_type
+  use FatesFactoryMod,       only : CohortFactory
+  use FatesAllometryMod,     only : bleaf
+  use DamageMainMod,         only : GetCrownReduction
+  use FatesInterfaceTypesMod, only : hlm_use_planthydro
+  use FatesInterfaceTypesMod, only : hlm_use_sp
+  use FatesInterfaceTypesMod, only : nleafage
+  use EDParamsMod,           only : nclmax
+  use PRTParametersMod,      only : prt_params
+  use PRTGenericMod,         only : SetState
+  use PRTGenericMod,         only : carbon12_element
+  use PRTGenericMod,         only : leaf_organ
+  use PRTGenericMod,         only : fnrt_organ
+  use PRTGenericMod,         only : sapw_organ
+  use PRTGenericMod,         only : store_organ
+  use PRTGenericMod,         only : struct_organ
+  use PRTGenericMod,         only : repro_organ
+  use MossOverlayFixtureMod, only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossDeficitDraw
+     type(fates_cohort_type), pointer :: cohort => null() ! the cohort under test
+     integer :: moss_pft                                  ! index of the moss column
+     integer :: grass_pft                                 ! index of the grass column used for the mirror
+   contains
+     procedure :: setUp
+     procedure :: tearDown
+  end type TestMossDeficitDraw
+
+  ! Moss settings written over the moss column of prt_params in memory. They give moss a
+  ! leaf target linear in dbh and no woody, fine-root or storage target.
+  integer,  parameter :: lmode_test = 2               ! fates_allom_lmode
+  real(r8), parameter :: d2bl1_test = 5.0e-4_r8       ! fates_allom_d2bl1 [kg biomass/cm]
+  real(r8), parameter :: d2bl2_test = 1.0_r8          ! fates_allom_d2bl2
+  real(r8), parameter :: c2b_test = 2.0_r8            ! fates_c2b [kg biomass/kgC]
+  real(r8), parameter :: agb1_test = 0.0_r8           ! fates_allom_agb1
+  real(r8), parameter :: l2fr_test = 0.0_r8           ! fates_allom_l2fr
+  real(r8), parameter :: cushion_test = 0.0_r8        ! fates_alloc_storage_cushion: storage target zero
+  real(r8), parameter :: store_priority_test = 0.0_r8 ! fates_alloc_store_priority_frac
+
+  ! Leaf carbon per cm of dbh for the moss settings above, d2bl1/c2b [kgC/cm]
+  real(r8), parameter :: leaf_per_dbh = d2bl1_test/c2b_test
+
+  ! Moss cohort dbh [cm]; on the identity it holds 5e-4 kgC of leaf
+  real(r8), parameter :: dbh_moss = 2.0_r8
+
+  ! Moss carbon balances, as fractions of the starting leaf. A quarter-leaf deficit is
+  ! paid wholly from leaf; a deficit of twice the leaf cannot be, so the floor binds. The
+  ! surplus is a different fraction again, so no test's expected value can come from
+  ! another's setup.
+  real(r8), parameter :: deficit_fraction_partial = 0.25_r8
+  real(r8), parameter :: deficit_fraction_exceeds = 2.0_r8
+  real(r8), parameter :: surplus_fraction = 0.02_r8
+
+  ! Leaf of the moss cohort that enters phase 1 already below the moss leaf floor, as a
+  ! fraction of the floor, and the deficit handed to it [kgC]. Deliberately unphysical:
+  ! a cohort whose leaf is below the floor is culled as carbon-starved the day it gets
+  ! there, so none should reach phase 1. The case pins that the leaf draw never goes
+  ! negative, which would raise leaf to the floor out of a deficit, and that dbh is not
+  ! reset when nothing is drawn. dbh is left at dbh_moss, far off the identity for this
+  ! leaf, so that a reset would show.
+  real(r8), parameter :: below_floor_fraction = 0.5_r8
+  real(r8), parameter :: deficit_below_floor = 1.0e-6_r8
+
+  ! Crown damage class and canopy trim of the damaged, trimmed moss cohort. Moss runs
+  ! untrimmed and undamaged, and every other moss test here holds both at that identity;
+  ! this pair moves both away from it, to different values, so that the dbh reset has to
+  ! pass the cohort's own damage class and trim to be on that cohort's identity. Class
+  ! 2's crown reduction comes from the parameter file's fates_history_damage_bin_edges.
+  ! The trim must also differ from that reduction (0.8 in the file): bleaf scales leaf
+  ! by trim*(1 - reduction), and if the two were equal a reset that used each where the
+  ! other belongs would land on the same dbh.
+  integer,  parameter :: crowndamage_damaged = 2
+  real(r8), parameter :: trim_partial = 0.75_r8
+
+  ! Grass cohort dbh [cm], below the grass column's dbh at maximum height
+  real(r8), parameter :: dbh_grass = 3.0_r8
+
+  ! Grass storage [kgC] and deficit as a fraction of it. Storage is set by hand rather
+  ! than from the storage target so that it differs from the leaf pool, and a deficit
+  ! paid from the wrong pool shows; the deficit is a quarter of storage, so storage can
+  ! pay all of it.
+  real(r8), parameter :: store_grass = 3.0e-3_r8
+  real(r8), parameter :: deficit_fraction_grass = 0.25_r8
+
+  ! Relative tolerance on pools, dbh and the carbon balance. Each is a few roundings of
+  ! numbers of order the leaf pool, so this is about four orders of magnitude above
+  ! double-precision machine epsilon (2.2e-16).
+  real(r8), parameter :: rel_tol = 1.0e-12_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossDeficitDraw), intent(inout) :: this
+
+    this%cohort => null()
+
+    call InitMossOverlayGlobals()
+
+    hlm_use_planthydro = ifalse
+    hlm_use_sp = ifalse
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+    this%grass_pft = findloc(prt_params%vascular(:) == itrue .and. prt_params%woody(:) == ifalse, .true., dim=1)
+
+    prt_params%allom_lmode(this%moss_pft) = lmode_test
+    prt_params%allom_d2bl1(this%moss_pft) = d2bl1_test
+    prt_params%allom_d2bl2(this%moss_pft) = d2bl2_test
+    prt_params%c2b(this%moss_pft) = c2b_test
+    prt_params%allom_agb1(this%moss_pft) = agb1_test
+    prt_params%allom_l2fr(this%moss_pft) = l2fr_test
+    prt_params%cushion(this%moss_pft) = cushion_test
+    prt_params%leaf_stor_priority(this%moss_pft) = store_priority_test
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine tearDown(this)
+    class(TestMossDeficitDraw), intent(inout) :: this
+
+    if (associated(this%cohort)) then
+       call this%cohort%FreeMemory()
+       deallocate(this%cohort)
+    end if
+
+  end subroutine tearDown
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine MakeCohort(this, pft, dbh)
+    !
+    ! Builds a one-plant, untrimmed cohort of pft at dbh with leaves on, through the
+    ! cohort factory.
+    !
+    class(TestMossDeficitDraw), intent(inout) :: this
+    integer,  intent(in) :: pft ! PFT index
+    real(r8), intent(in) :: dbh ! dbh [cm]
+
+    real(r8) :: can_lai(nclmax) ! canopy-layer LAI the factory needs [m2/m2]
+
+    can_lai(:) = 0.0_r8
+    allocate(this%cohort)
+    call CohortFactory(this%cohort, pft, can_lai, dbh=dbh, number=1.0_r8, &
+         status=leaves_on, canopy_trim=1.0_r8)
+    this%cohort%dbh = dbh
+    this%cohort%canopy_trim = 1.0_r8
+    this%cohort%efleaf_coh = 1.0_r8
+    this%cohort%status_coh = leaves_on
+
+  end subroutine MakeCohort
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine MakeMossOnIdentity(this, balance)
+    !
+    ! Builds an untrimmed, undamaged moss cohort at dbh_moss with leaf exactly on the
+    ! identity and the given carbon balance; see SetMossPools for the rest.
+    !
+    class(TestMossDeficitDraw), intent(inout) :: this
+    real(r8), intent(in) :: balance ! carbon balance handed to phase 1 [kgC]
+
+    call MakeCohort(this, this%moss_pft, dbh_moss)
+    call SetMossPools(this, leaf_per_dbh*dbh_moss, balance)
+
+  end subroutine MakeMossOnIdentity
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine SetMossPools(this, leaf, balance)
+    !
+    ! Sets the cohort's leaf, all in the first leaf age class, and every other pool to
+    ! zero, zeroes the rates, and sets the carbon balance.
+    !
+    class(TestMossDeficitDraw), intent(inout) :: this
+    real(r8), intent(in) :: leaf    ! leaf carbon [kgC]
+    real(r8), intent(in) :: balance ! carbon balance handed to phase 1 [kgC]
+
+    integer :: iage ! leaf age class
+
+    call SetState(this%cohort%prt, leaf_organ, carbon12_element, leaf, 1)
+    do iage = 2, nleafage
+       call SetState(this%cohort%prt, leaf_organ, carbon12_element, 0.0_r8, iage)
+    end do
+    call SetState(this%cohort%prt, fnrt_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, sapw_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, store_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, struct_organ, carbon12_element, 0.0_r8)
+    call SetState(this%cohort%prt, repro_organ, carbon12_element, 0.0_r8)
+    call this%cohort%prt%ZeroRates()
+    this%cohort%npp_acc = balance
+
+  end subroutine SetMossPools
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine phase1_mossDeficit_drawsFromLeaf(this)
+    ! Phase 1 must pay a moss cohort's carbon deficit from leaf when leaf can cover it,
+    ! leaving storage empty and moving dbh down with the leaf.
+    !
+    ! Moss at dbh 2 cm on the identity (leaf 5e-4 kgC), storage zero, carbon balance
+    ! minus a quarter of the leaf. Leaf must fall by exactly the deficit, the balance
+    ! must end at zero, storage must stay zero, and dbh must be the new leaf over
+    ! d2bl1/c2b, 1.5 cm. The leaf-floor case is phase1_mossDeficitExceedsLeaf_stopsAtFloor.
+    class(TestMossDeficitDraw), intent(inout) :: this
+
+    real(r8) :: leaf_start ! leaf before the call [kgC]
+    real(r8) :: deficit    ! carbon deficit handed to phase 1, positive [kgC]
+    real(r8) :: leaf_end   ! leaf after the call [kgC]
+    real(r8) :: store_end  ! storage after the call [kgC]
+    real(r8) :: expected   ! expected value of the quantity asserted next
+
+    leaf_start = leaf_per_dbh*dbh_moss
+    deficit = deficit_fraction_partial*leaf_start
+    call MakeMossOnIdentity(this, -deficit)
+
+    call this%cohort%prt%DailyPRT(phase=1)
+
+    leaf_end = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    store_end = this%cohort%prt%GetState(store_organ, carbon12_element)
+
+    expected = leaf_start - deficit
+    @assertEqual(expected, leaf_end, tolerance=rel_tol*leaf_start, message="leaf after paying the deficit")
+    @assertEqual(0.0_r8, store_end, tolerance=rel_tol*leaf_start, message="storage carbon")
+    @assertEqual(0.0_r8, this%cohort%npp_acc, tolerance=rel_tol*leaf_start, message="carbon balance")
+
+    expected = leaf_end/leaf_per_dbh
+    @assertEqual(expected, this%cohort%dbh, tolerance=rel_tol*expected, message="dbh against leaf/(d2bl1/c2b)")
+
+    expected = leaf_start - deficit
+    @assertEqual(expected, leaf_end + store_end + this%cohort%npp_acc, tolerance=rel_tol*leaf_start, message="leaf + storage + balance")
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine phase1_mossDeficit_drawsFromLeaf
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine phase1_mossDeficitDamagedTrimmed_dbhOnOwnIdentity(this)
+    ! Phase 1 must pay a damaged, trimmed moss cohort's carbon deficit from leaf and
+    ! move dbh down along that cohort's own damaged, trimmed leaf-dbh identity.
+    !
+    ! Moss at dbh 2 cm, crown damage class 2 and canopy trim 0.75, with leaf on that
+    ! cohort's identity (bleaf at its damage class and trim, elongation 1 as for an
+    ! evergreen), storage zero, carbon balance minus a quarter of the leaf. The
+    ! assertions are those of phase1_mossDeficit_drawsFromLeaf, which holds damage and
+    ! trim at their identity. With d2bl2 1 the leaf target is proportional to dbh at any
+    ! damage class and trim, so the expected dbh is dbh_moss scaled by the leaf left
+    ! over the leaf at the start; a reset that dropped either the damage class or the
+    ! trim would land off it by the crown reduction or the trim.
+    class(TestMossDeficitDraw), intent(inout) :: this
+
+    real(r8) :: crown_reduction ! fraction of crown lost in class crowndamage_damaged [0-1]
+    real(r8) :: leaf_start      ! leaf before the call [kgC]
+    real(r8) :: deficit         ! carbon deficit handed to phase 1, positive [kgC]
+    real(r8) :: leaf_end        ! leaf after the call [kgC]
+    real(r8) :: store_end       ! storage after the call [kgC]
+    real(r8) :: expected        ! expected value of the quantity asserted next
+
+    call GetCrownReduction(crowndamage_damaged, crown_reduction)
+    @assertGreaterThan(crown_reduction, 0.0_r8, message="precondition: crown damage class 2 reduces the crown")
+    @assertLessThan(crown_reduction, 1.0_r8, message="precondition: crown damage class 2 leaves some crown")
+    @assertTrue(crown_reduction /= trim_partial, message="precondition: crown reduction differs from the trim")
+
+    call MakeCohort(this, this%moss_pft, dbh_moss)
+    this%cohort%crowndamage = crowndamage_damaged
+    this%cohort%canopy_trim = trim_partial
+    call bleaf(dbh_moss, this%moss_pft, crowndamage_damaged, trim_partial, 1.0_r8, leaf_start)
+    deficit = deficit_fraction_partial*leaf_start
+    call SetMossPools(this, leaf_start, -deficit)
+
+    call this%cohort%prt%DailyPRT(phase=1)
+
+    leaf_end = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    store_end = this%cohort%prt%GetState(store_organ, carbon12_element)
+
+    expected = leaf_start - deficit
+    @assertEqual(expected, leaf_end, tolerance=rel_tol*leaf_start, message="leaf after paying the deficit")
+    @assertEqual(0.0_r8, store_end, tolerance=rel_tol*leaf_start, message="storage carbon")
+    @assertEqual(0.0_r8, this%cohort%npp_acc, tolerance=rel_tol*leaf_start, message="carbon balance")
+
+    expected = dbh_moss*(leaf_end/leaf_start)
+    @assertEqual(expected, this%cohort%dbh, tolerance=rel_tol*expected, message="dbh on the damaged, trimmed identity")
+
+    expected = leaf_start - deficit
+    @assertEqual(expected, leaf_end + store_end + this%cohort%npp_acc, tolerance=rel_tol*leaf_start, message="leaf + storage + balance")
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine phase1_mossDeficitDamagedTrimmed_dbhOnOwnIdentity
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine phase1_mossDeficitExceedsLeaf_stopsAtFloor(this)
+    ! Phase 1 must stop drawing a moss cohort's leaf at the moss leaf floor when the
+    ! deficit exceeds the leaf, keep dbh positive and on the identity, and send the
+    ! unpaid rest of the deficit to storage.
+    !
+    ! Moss at dbh 2 cm on the identity (leaf 5e-4 kgC), storage zero, carbon balance
+    ! minus twice the leaf. Leaf must end at moss_leaf_floor (1e-11 kgC), dbh at
+    ! moss_leaf_floor over d2bl1/c2b, storage at minus the part of the deficit leaf could
+    ! not pay (deficit - (leaf - floor)), and the balance at zero. Leaf is checked to a
+    ! tolerance scaled by the starting leaf, since leaf - (leaf - floor) rounds at that
+    ! scale; that is still more than four orders of magnitude below the floor. The partial
+    ! case is phase1_mossDeficit_drawsFromLeaf.
+    class(TestMossDeficitDraw), intent(inout) :: this
+
+    real(r8) :: leaf_start ! leaf before the call [kgC]
+    real(r8) :: deficit    ! carbon deficit handed to phase 1, positive [kgC]
+    real(r8) :: leaf_end   ! leaf after the call [kgC]
+    real(r8) :: store_end  ! storage after the call [kgC]
+    real(r8) :: expected   ! expected value of the quantity asserted next
+
+    leaf_start = leaf_per_dbh*dbh_moss
+    deficit = deficit_fraction_exceeds*leaf_start
+    call MakeMossOnIdentity(this, -deficit)
+
+    call this%cohort%prt%DailyPRT(phase=1)
+
+    leaf_end = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    store_end = this%cohort%prt%GetState(store_organ, carbon12_element)
+
+    @assertEqual(moss_leaf_floor, leaf_end, tolerance=rel_tol*leaf_start, message="leaf at the moss leaf floor")
+    @assertGreaterThan(this%cohort%dbh, 0.0_r8, message="dbh stays positive")
+
+    expected = leaf_end/leaf_per_dbh
+    @assertEqual(expected, this%cohort%dbh, tolerance=rel_tol*expected, message="dbh against leaf/(d2bl1/c2b)")
+
+    expected = -(deficit - (leaf_start - moss_leaf_floor))
+    @assertEqual(expected, store_end, tolerance=rel_tol*deficit, message="storage holds the unpaid deficit")
+    @assertEqual(0.0_r8, this%cohort%npp_acc, tolerance=rel_tol*deficit, message="carbon balance")
+
+    expected = leaf_start - deficit
+    @assertEqual(expected, leaf_end + store_end + this%cohort%npp_acc, tolerance=rel_tol*deficit, message="leaf + storage + balance")
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine phase1_mossDeficitExceedsLeaf_stopsAtFloor
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine phase1_mossDeficitLeafBelowFloor_drawsNothing(this)
+    ! Phase 1 must draw nothing from a moss cohort's leaf that is already below the moss
+    ! leaf floor, leave its dbh alone, and send the whole deficit to storage.
+    !
+    ! Moss with leaf at half of moss_leaf_floor and dbh 2 cm, far above the identity's
+    ! dbh for that leaf, storage zero, carbon balance minus 1e-6 kgC. See
+    ! below_floor_fraction for why this unphysical state is set up. Leaf and dbh must
+    ! come out exactly as they went in, storage must hold minus the deficit, and the
+    ! balance must end at zero. The case where the floor binds part-way through the
+    ! draw is phase1_mossDeficitExceedsLeaf_stopsAtFloor.
+    class(TestMossDeficitDraw), intent(inout) :: this
+
+    real(r8) :: leaf_start ! leaf before the call [kgC]
+    real(r8) :: leaf_end   ! leaf after the call [kgC]
+    real(r8) :: store_end  ! storage after the call [kgC]
+    real(r8) :: expected   ! expected value of the quantity asserted next
+
+    leaf_start = below_floor_fraction*moss_leaf_floor
+    call MakeCohort(this, this%moss_pft, dbh_moss)
+    call SetMossPools(this, leaf_start, -deficit_below_floor)
+
+    call this%cohort%prt%DailyPRT(phase=1)
+
+    leaf_end = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    store_end = this%cohort%prt%GetState(store_organ, carbon12_element)
+
+    @assertEqual(leaf_start, leaf_end, message="leaf carbon")
+    @assertEqual(dbh_moss, this%cohort%dbh, message="dbh")
+    @assertEqual(-deficit_below_floor, store_end, tolerance=rel_tol*deficit_below_floor, message="storage holds the whole deficit")
+    @assertEqual(0.0_r8, this%cohort%npp_acc, tolerance=rel_tol*deficit_below_floor, message="carbon balance")
+
+    expected = leaf_start - deficit_below_floor
+    @assertEqual(expected, leaf_end + store_end + this%cohort%npp_acc, tolerance=rel_tol*deficit_below_floor, message="leaf + storage + balance")
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine phase1_mossDeficitLeafBelowFloor_drawsNothing
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine phase1_mossSurplus_leafUnchanged(this)
+    ! Phase 1 must leave a moss cohort's leaf and dbh alone when its carbon balance is
+    ! positive.
+    !
+    ! Moss at dbh 2 cm on the identity (leaf 5e-4 kgC), storage zero, carbon balance
+    ! plus 2% of the leaf. With a storage target of zero, phase 1 sends nothing to
+    ! storage either, so the balance must come out as it went in.
+    class(TestMossDeficitDraw), intent(inout) :: this
+
+    real(r8) :: leaf_start ! leaf before the call [kgC]
+    real(r8) :: surplus    ! carbon balance handed to phase 1 [kgC]
+
+    leaf_start = leaf_per_dbh*dbh_moss
+    surplus = surplus_fraction*leaf_start
+    call MakeMossOnIdentity(this, surplus)
+
+    call this%cohort%prt%DailyPRT(phase=1)
+
+    @assertEqual(leaf_start, this%cohort%prt%GetState(leaf_organ, carbon12_element), message="leaf carbon")
+    @assertEqual(dbh_moss, this%cohort%dbh, message="dbh")
+    @assertEqual(0.0_r8, this%cohort%prt%GetState(store_organ, carbon12_element), message="storage carbon")
+    @assertEqual(surplus, this%cohort%npp_acc, message="carbon balance")
+    call this%cohort%prt%CheckMassConservation(this%moss_pft, 0)
+
+  end subroutine phase1_mossSurplus_leafUnchanged
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine phase1_grassDeficit_drawsFromStorage(this)
+    ! Phase 1 must pay a grass cohort's carbon deficit from storage and leave its leaf
+    ! and dbh alone.
+    !
+    ! Grass at dbh 3 cm with the leaf the factory gives it and storage set to 3e-3 kgC;
+    ! carbon balance minus a quarter of storage. Storage must fall by the deficit, the
+    ! balance must end at zero, and leaf and dbh must not move. The moss counterpart is
+    ! phase1_mossDeficit_drawsFromLeaf.
+    class(TestMossDeficitDraw), intent(inout) :: this
+
+    real(r8) :: leaf_start ! leaf before the call [kgC]
+    real(r8) :: deficit    ! carbon deficit handed to phase 1, positive [kgC]
+    real(r8) :: expected   ! expected value of the quantity asserted next
+
+    call MakeCohort(this, this%grass_pft, dbh_grass)
+
+    call SetState(this%cohort%prt, store_organ, carbon12_element, store_grass)
+    call this%cohort%prt%ZeroRates()
+    leaf_start = this%cohort%prt%GetState(leaf_organ, carbon12_element)
+    @assertGreaterThan(leaf_start, 0.0_r8, message="precondition: grass has leaf to draw on")
+    deficit = deficit_fraction_grass*store_grass
+    this%cohort%npp_acc = -deficit
+
+    call this%cohort%prt%DailyPRT(phase=1)
+
+    expected = store_grass - deficit
+    @assertEqual(expected, this%cohort%prt%GetState(store_organ, carbon12_element), tolerance=rel_tol*store_grass, message="storage after paying the deficit")
+    @assertEqual(0.0_r8, this%cohort%npp_acc, tolerance=rel_tol*store_grass, message="carbon balance")
+    @assertEqual(leaf_start, this%cohort%prt%GetState(leaf_organ, carbon12_element), message="leaf carbon")
+    @assertEqual(dbh_grass, this%cohort%dbh, message="dbh")
+    call this%cohort%prt%CheckMassConservation(this%grass_pft, 0)
+
+  end subroutine phase1_grassDeficit_drawsFromStorage
+
+end module test_MossDeficitDraw

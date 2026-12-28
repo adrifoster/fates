@@ -309,7 +309,12 @@ contains
     fates%bc_in(s)%watsat_sl(:)        = 0.0_r8
     fates%bc_in(s)%tempk_sl(:)         = 0.0_r8
     fates%bc_in(s)%h2o_liqvol_sl(:)    = 0.0_r8
+    fates%bc_in(s)%h2o_totvol_sl(:)    = 0.0_r8
     fates%bc_in(s)%fcansno_pa(:)       = 0.0_r8
+    fates%bc_in(s)%liqcan_pa(:)        = 0.0_r8
+    fates%bc_in(s)%liqcanmx_pa(:)      = 0.0_r8
+    fates%bc_in(s)%snocan_pa(:)        = 0.0_r8
+    fates%bc_in(s)%snocanmx_pa(:)      = 0.0_r8
     fates%bc_in(s)%albgr_dir_rb(:)     = 0.0_r8
     fates%bc_in(s)%albgr_dif_rb(:)     = 0.0_r8
     fates%bc_in(s)%max_rooting_depth_index_col = 0
@@ -546,6 +551,7 @@ contains
       allocate(bc_in%watsat_sl(nlevsoil_in))
       allocate(bc_in%tempk_sl(nlevsoil_in))
       allocate(bc_in%h2o_liqvol_sl(nlevsoil_in))
+      allocate(bc_in%h2o_totvol_sl(nlevsoil_in))
       
       !BGC
       if(do_fates_salinity) then
@@ -570,6 +576,10 @@ contains
       ! Canopy Radiation
       bc_in%coszen = nan
       allocate(bc_in%fcansno_pa(maxpatch_total))
+      allocate(bc_in%liqcan_pa(maxpatch_total))
+      allocate(bc_in%liqcanmx_pa(maxpatch_total))
+      allocate(bc_in%snocan_pa(maxpatch_total))
+      allocate(bc_in%snocanmx_pa(maxpatch_total))
       allocate(bc_in%albgr_dir_rb(num_swb))
       allocate(bc_in%albgr_dif_rb(num_swb))
 
@@ -1228,7 +1238,7 @@ contains
     
     subroutine fates_history_maps
        
-       use FatesFuelClassesMod, only : num_fuel_classes
+       use FatesInterfaceTypesMod, only : num_fuel_classes
        use EDParamsMod, only : nclmax
        use EDParamsMod, only : nlevleaf
        use EDParamsMod, only : ED_val_history_sizeclass_bin_edges
@@ -1595,6 +1605,25 @@ contains
          hlm_use_fixed_biogeog = unset_int
          hlm_use_nocomp = unset_int   
          hlm_use_sp = unset_int
+         hlm_use_moss = unset_int
+         hlm_moss_fuel_moisture_live_intercept = unset_double
+         hlm_moss_fuel_moisture_live_slope = unset_double
+         hlm_moss_fuel_moisture_dead_intercept = unset_double
+         hlm_moss_fuel_moisture_dead_slope = unset_double
+         hlm_moss_max_burn_frac = unset_double
+         hlm_moss_vcmax_fwet_thresh = unset_double
+         hlm_moss_scale_resp_by_fwet = unset_int
+         hlm_moss_stress_turnover_max = unset_double
+         hlm_moss_stress_onset_days = unset_double
+         hlm_moss_stress_peak_days = unset_double
+         hlm_moss_stress_end_days = unset_double
+         hlm_moss_selfshade_lai_lim = unset_double
+         hlm_moss_selfshade_coef = unset_double
+         ! On lb_params, not FatesInterfaceTypesMod, so that LeafBiophysicsMod stays
+         ! buildable standalone; see its declaration for why.
+         lb_params%moss_co2_film_min = unset_double
+         lb_params%moss_cond_vpd_a1 = unset_double
+         lb_params%moss_cond_vpd_b1 = unset_double
          hlm_use_inventory_init = unset_int
          hlm_use_dbh_init = unset_int
          hlm_inventory_ctrl_file = 'unset'
@@ -1870,6 +1899,95 @@ contains
             call endrun(msg=errMsg(sourcefile, __LINE__))
          end if
 
+         if(hlm_use_moss.eq.unset_int) then
+            write(fates_log(), *) 'switch for moss PFT unset: hlm_use_moss, exiting'
+            call endrun(msg=errMsg(sourcefile, __LINE__))
+         end if
+
+         if (hlm_use_moss == itrue) then
+
+            if( abs(hlm_moss_fuel_moisture_live_intercept-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_fuel_moisture_live_intercept, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(hlm_moss_fuel_moisture_live_slope-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_fuel_moisture_live_slope, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(hlm_moss_fuel_moisture_dead_intercept-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_fuel_moisture_dead_intercept, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(hlm_moss_fuel_moisture_dead_slope-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_fuel_moisture_dead_slope, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(hlm_moss_max_burn_frac-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_max_burn_frac, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(hlm_moss_vcmax_fwet_thresh-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_vcmax_fwet_thresh, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if(hlm_moss_scale_resp_by_fwet.eq.unset_int) then
+               write(fates_log(),*) 'switch for scaling moss respiration unset: hlm_moss_scale_resp_by_fwet, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(hlm_moss_stress_turnover_max-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_stress_turnover_max, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(hlm_moss_stress_onset_days-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_stress_onset_days, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(hlm_moss_stress_peak_days-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_stress_peak_days, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(hlm_moss_stress_end_days-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_stress_end_days, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(hlm_moss_selfshade_lai_lim-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_selfshade_lai_lim, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(hlm_moss_selfshade_coef-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: hlm_moss_selfshade_coef, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(lb_params%moss_co2_film_min-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: lb_params%moss_co2_film_min, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(lb_params%moss_cond_vpd_a1-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: lb_params%moss_cond_vpd_a1, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+            if( abs(lb_params%moss_cond_vpd_b1-unset_double)<1e-10 ) then
+               write(fates_log(),*) 'FATES dimension/parameter unset: lb_params%moss_cond_vpd_b1, exiting'
+               call endrun(msg=errMsg(sourcefile, __LINE__))
+            end if
+
+         end if
+
          if(hlm_use_cohort_age_tracking .eq. unset_int) then
             write(fates_log(), *) 'switch for cohort_age_tracking  unset: hlm_use_cohort_age_tracking, exiting'
             call endrun(msg=errMsg(sourcefile, __LINE__))
@@ -2071,6 +2189,18 @@ contains
                   write(fates_log(),*) 'Transfering hlm_use_sp= ',ival,' to FATES'
                end if
 
+            case('use_moss')
+               hlm_use_moss = ival
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_use_moss= ',ival,' to FATES'
+               end if
+
+            case('moss_scale_resp_by_fwet')
+               hlm_moss_scale_resp_by_fwet = ival
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_scale_resp_by_fwet= ',ival,' to FATES'
+               end if
+
             case('use_planthydro')
                hlm_use_planthydro = ival
                if (fates_global_verbose()) then
@@ -2253,6 +2383,81 @@ contains
                hlm_hio_ignore_val = rval
                if (fates_global_verbose()) then
                   write(fates_log(),*) 'Transfering hio_ignore_val = ',rval,' to FATES'
+               end if
+            case ('moss_fuel_moisture_live_intercept')
+               hlm_moss_fuel_moisture_live_intercept = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_fuel_moisture_live_intercept = ',rval,' to FATES'
+               end if
+            case ('moss_fuel_moisture_live_slope')
+               hlm_moss_fuel_moisture_live_slope = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_fuel_moisture_live_slope = ',rval,' to FATES'
+               end if
+            case ('moss_fuel_moisture_dead_intercept')
+               hlm_moss_fuel_moisture_dead_intercept = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_fuel_moisture_dead_intercept = ',rval,' to FATES'
+               end if
+            case ('moss_fuel_moisture_dead_slope')
+               hlm_moss_fuel_moisture_dead_slope = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_fuel_moisture_dead_slope = ',rval,' to FATES'
+               end if
+            case ('moss_max_burn_frac')
+               hlm_moss_max_burn_frac = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_max_burn_frac = ',rval,' to FATES'
+               end if
+            case ('moss_vcmax_fwet_thresh')
+               hlm_moss_vcmax_fwet_thresh = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_vcmax_fwet_thresh = ',rval,' to FATES'
+               end if
+            case ('moss_stress_turnover_max')
+               hlm_moss_stress_turnover_max = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_stress_turnover_max = ',rval,' to FATES'
+               end if
+            case ('moss_stress_onset_days')
+               hlm_moss_stress_onset_days = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_stress_onset_days = ',rval,' to FATES'
+               end if
+            case ('moss_stress_peak_days')
+               hlm_moss_stress_peak_days = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_stress_peak_days = ',rval,' to FATES'
+               end if
+            case ('moss_stress_end_days')
+               hlm_moss_stress_end_days = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_stress_end_days = ',rval,' to FATES'
+               end if
+            case ('moss_selfshade_lai_lim')
+               hlm_moss_selfshade_lai_lim = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_selfshade_lai_lim = ',rval,' to FATES'
+               end if
+            case ('moss_selfshade_coef')
+               hlm_moss_selfshade_coef = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_moss_selfshade_coef = ',rval,' to FATES'
+               end if
+            case ('moss_co2_film_min')
+               lb_params%moss_co2_film_min = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering lb_params%moss_co2_film_min = ',rval,' to FATES'
+               end if
+            case ('moss_cond_vpd_a1')
+               lb_params%moss_cond_vpd_a1 = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering lb_params%moss_cond_vpd_a1 = ',rval,' to FATES'
+               end if
+            case ('moss_cond_vpd_b1')
+               lb_params%moss_cond_vpd_b1 = rval
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering lb_params%moss_cond_vpd_b1 = ',rval,' to FATES'
                end if
             case default
                write(fates_log(),*) 'fates NL tag not recognized:',trim(tag)

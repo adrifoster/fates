@@ -1446,6 +1446,13 @@
       "units": "Integer PFT index",
       "data": [4, 5, 5, 4, 4, 4, 11, 11, 11, 3, 3, 3, 3, 3]
     },
+    "fates_vascular":{
+      "dtype": "integer",
+      "dims": ["fates_pft"],
+      "long_name": "Whether plant is vascular",
+      "units": "unitless - 1 true, 0 false",
+      "data": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+    },
     "fates_wood_density":{
       "dtype": "float",
       "dims": ["fates_pft"],

@@ -27,7 +27,8 @@ module SFMainMod
   use FatesCohortMod,         only : fates_cohort_type
   use EDtypesMod,             only : AREA
   use FatesLitterMod,         only : litter_type
-  use FatesFuelClassesMod,    only : num_fuel_classes
+  use FatesInterfaceTypesMod, only : num_fuel_classes
+  use FatesInterfaceTypesMod, only : hlm_use_moss
   use PRTGenericMod,          only : carbon12_element
   use FatesInterfaceTypesMod, only : numpft
   use FatesAllometryMod,      only : CrownDepth
@@ -38,6 +39,7 @@ module SFMainMod
 
   public :: DailyFireModel
   public :: UpdateFuelCharacteristics
+  public :: CalculatePostFireMortality
 
   ! ======================================================================================
 
@@ -163,14 +165,14 @@ contains
 
       if (currentPatch%nocomp_pft_label /= nocomp_bareground) then
 
-        ! calculate live grass [kgC/m2]
-        call currentPatch%UpdateLiveGrass()
+        ! calculate live grass and moss [kgC/m2]
+        call currentPatch%UpdateLiveNonwoody()
 
         ! update fuel loading [kgC/m2]
         litter => currentPatch%litter(element_pos(carbon12_element))
         call currentPatch%fuel%UpdateLoading(sum(litter%leaf_fines(:)),                  &
           litter%ag_cwd(1), litter%ag_cwd(2), litter%ag_cwd(3), litter%ag_cwd(4),        &
-          currentPatch%livegrass)
+          currentPatch%livegrass, currentPatch%livemoss, sum(litter%moss_fines(:)))
             
         ! sum up fuel classes and calculate fractional loading for each
         call currentPatch%fuel%SumLoading()
@@ -178,7 +180,7 @@ contains
           
         ! calculate fuel moisture [m3/m3]
         call currentPatch%fuel%UpdateFuelMoisture(SF_val_SAV, SF_val_drying_ratio,       &
-          currentSite%fireWeather)
+          currentPatch%fwet_moss_tot, currentSite%fireWeather)
         
         ! calculate geometric properties
         call currentPatch%fuel%AverageBulkDensity_NoTrunks(SF_val_FBD)
@@ -570,7 +572,9 @@ contains
   subroutine CalculatePostFireMortality(currentSite)
     !
     !  DESCRIPTION:
-    !  Calculates mortality (for woody PFTs) due to fire from crown scorching and cambial damage
+    !  Calculates mortality due to fire: for woody PFTs from crown scorching and cambial
+    !  damage, and for moss from the fraction of the live-moss fuel class burnt. Other PFTs
+    !  get no fire mortality.
     !
     use SFEquationsMod, only : ScorchHeight, CrownFireMortality, CrownFractionBurnt
     use SFEquationsMod, only : CambialMortality, TotalFireMortality
@@ -630,6 +634,19 @@ contains
               currentCohort%fire_mort = TotalFireMortality(currentCohort%crownfire_mort, &
                 currentCohort%cambial_mort)
               
+            else if (prt_params%vascular(currentCohort%pft) == ifalse) then
+
+              ! Moss: a moss plant is a piece of the live-moss fuel bed, so the fire kills
+              ! the plants it consumes rather than singeing every plant. The fraction of
+              ! the cohort's plants killed is the fraction of the live-moss fuel class
+              ! burnt, and a killed plant's whole crown burns, so fire_litter_fluxes sends
+              ! all of its aboveground mass (leaf, sapwood, and structure) and its reproductive mass to the atmosphere rather than to
+              ! litter. Survivors lose nothing to the fire (see SurvivorLeafBurnFrac). No
+              ! PFT can be both non-vascular and woody, so moss never reaches the woody
+              ! branch above.
+              currentCohort%fire_mort = currentPatch%fuel%frac_burnt(fuel_classes%live_moss())
+              currentCohort%fraction_crown_burned = 1.0_r8
+
             end if 
             currentCohort => currentCohort%shorter
           end do 

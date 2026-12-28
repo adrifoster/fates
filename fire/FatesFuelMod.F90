@@ -1,6 +1,11 @@
 module FatesFuelMod
 
-  use FatesFuelClassesMod, only : num_fuel_classes, fuel_classes
+  use FatesFuelClassesMod, only : fuel_classes
+  use FatesInterfaceTypesMod, only : num_fuel_classes
+  use FatesInterfaceTypesMod, only : hlm_moss_fuel_moisture_live_intercept
+  use FatesInterfaceTypesMod, only : hlm_moss_fuel_moisture_live_slope
+  use FatesInterfaceTypesMod, only : hlm_moss_fuel_moisture_dead_intercept
+  use FatesInterfaceTypesMod, only : hlm_moss_fuel_moisture_dead_slope
   use FatesConstantsMod,   only : r8 => fates_r8
   use FatesConstantsMod,   only : nearzero
   use SFNesterovMod,       only : nesterov_index
@@ -14,10 +19,10 @@ module FatesFuelMod
 
   type, public :: fuel_type
     
-    real(r8) :: loading(num_fuel_classes)            ! fuel loading of each fuel class [kgC/m2]
-    real(r8) :: effective_moisture(num_fuel_classes) ! fuel effective moisture all fuel class (moisture/MEF) [m3/m3]
-    real(r8) :: frac_loading(num_fuel_classes)       ! fractional loading of all fuel classes [0-1] 
-    real(r8) :: frac_burnt(num_fuel_classes)         ! fraction of litter burnt by fire [0-1]
+    real(r8), allocatable :: loading(:)            ! fuel loading of each fuel class [kgC/m2]
+    real(r8), allocatable :: effective_moisture(:) ! fuel effective moisture all fuel class (moisture/MEF) [m3/m3]
+    real(r8), allocatable :: frac_loading(:)       ! fractional loading of all fuel classes [0-1]
+    real(r8), allocatable :: frac_burnt(:)         ! fraction of litter burnt by fire [0-1]
     real(r8) :: non_trunk_loading                    ! total fuel loading excluding trunks [kgC/m2]
     real(r8) :: average_moisture_notrunks            ! weighted average of fuel moisture across non-trunk fuel classes [m3/m3]
     real(r8) :: bulk_density_notrunks                ! weighted average of bulk density across non-trunk fuel classes [kg/m3]
@@ -36,9 +41,19 @@ module FatesFuelMod
       procedure :: AverageSAV_NoTrunks
       procedure :: CalculateFuelBurnt
       procedure :: CalculateResidenceTime
+      procedure :: Deallocate
 
   end type fuel_type
-  
+
+  ! CONSTANTS:
+  ! Public so that unit tests can assert against it rather than restating its value.
+  real(r8), parameter, public :: max_grass_frac = 0.8_r8 ! maximum fraction burnt for live grass fuels
+
+  ! Public for the same reason: unit tests need the moisture of extinction that
+  ! UpdateFuelMoisture normalizes by, and reimplementing it in the test would let the two
+  ! drift apart silently.
+  public :: MoistureOfExtinction
+
   contains 
 
     subroutine Init(this)
@@ -47,6 +62,12 @@ module FatesFuelMod
 
       ! ARGUMENTS:
       class(fuel_type), intent(inout) :: this ! fuel class
+
+      ! Allocate
+      allocate(this%loading(1:num_fuel_classes))
+      allocate(this%frac_loading(num_fuel_classes))
+      allocate(this%frac_burnt(num_fuel_classes))
+      allocate(this%effective_moisture(num_fuel_classes))
       
       ! just zero everything
       this%loading(1:num_fuel_classes) = 0.0_r8
@@ -106,7 +127,7 @@ module FatesFuelMod
     !-------------------------------------------------------------------------------------
 
     subroutine UpdateLoading(this, leaf_litter, twig_litter, small_branch_litter,     &
-        large_branch_litter, trunk_litter, live_grass)
+        large_branch_litter, trunk_litter, live_grass, live_moss, dead_moss)
       ! DESCRIPTION:
       !   Updates loading for each fuel type
 
@@ -118,6 +139,8 @@ module FatesFuelMod
       real(r8),         intent(in)    :: large_branch_litter ! input leaf litter [kgC/m2]
       real(r8),         intent(in)    :: trunk_litter        ! input leaf litter [kgC/m2]
       real(r8),         intent(in)    :: live_grass          ! input live grass [kgC/m2]
+      real(r8),         intent(in)    :: live_moss           ! input live moss [kgC/m2]
+      real(r8),         intent(in)    :: dead_moss           ! input dead moss [kgC/m2]
 
       this%loading(fuel_classes%dead_leaves()) = leaf_litter
       this%loading(fuel_classes%twigs()) = twig_litter
@@ -125,6 +148,18 @@ module FatesFuelMod
       this%loading(fuel_classes%large_branches()) = large_branch_litter
       this%loading(fuel_classes%live_grass()) = live_grass
       this%loading(fuel_classes%trunks()) = trunk_litter
+
+      ! Special handling for moss because its fuel classes are only allocated if hlm_use_moss true.
+      ! Dead-moss loading can be nonzero even when live-moss loading is zero, so both are set
+      ! together whenever the moss fuel classes are present.
+      if (fuel_classes%moss_classes_present()) then
+         this%loading(fuel_classes%live_moss()) = live_moss
+         this%loading(fuel_classes%dead_moss()) = dead_moss
+      else if (live_moss > 0._r8 .or. dead_moss > 0._r8) then
+         write(fates_log(), *) 'Moss biomass > 0. live_moss: ', live_moss, ' dead_moss: ', dead_moss
+         write(fates_log(), *) 'but moss fuel classes not present.'
+         call endrun(msg=errMsg( __FILE__, __LINE__))
+      end if
 
     end subroutine UpdateLoading
 
@@ -186,7 +221,7 @@ module FatesFuelMod
 
     !-------------------------------------------------------------------------------------
     
-    subroutine UpdateFuelMoisture(this, sav_fuel, drying_ratio, fireWeatherClass)
+    subroutine UpdateFuelMoisture(this, sav_fuel, drying_ratio, fwet_moss_tot, fireWeatherClass)
       ! DESCRIPTION:
       !   Updates fuel moisture depending on what fire weather class is in use
       
@@ -194,6 +229,7 @@ module FatesFuelMod
       class(fuel_type),    intent(inout) :: this                       ! fuel class
       real(r8),            intent(in)    :: sav_fuel(num_fuel_classes) ! surface area to volume ratio of all fuel types [/cm]
       real(r8),            intent(in)    :: drying_ratio               ! drying ratio
+      real(r8),            intent(in)    :: fwet_moss_tot              ! total-water moss wetness proxy; ignored if moss fuel classes absent [0-1]
       class(fire_weather), intent(in)    :: fireWeatherClass           ! fireWeatherClass
       
       real(r8) :: moisture(num_fuel_classes)               ! fuel moisture [m3/m3]
@@ -213,6 +249,36 @@ module FatesFuelMod
             call endrun(msg=errMsg( __FILE__, __LINE__))
         end select
         
+        ! Moss fuel moisture is diagnosed from the moss wetness proxy rather than from the
+        ! fire weather index, so the two moss classes are overwritten here. This sits ahead
+        ! of the loop below so that moss gets moisture-of-extinction-normalized like every
+        ! other fuel class.
+        !
+        ! The intercepts are constrained, and the constraint is easy to violate by
+        ! accident. Every other fuel class takes its moisture from
+        ! CalculateFuelMoistureNesterov, which decays toward zero without a floor and so
+        ! crosses its moisture of extinction eventually, however wet it starts. This linear
+        ! map is instead floored at its intercept. An intercept at or above the class's MEF
+        ! therefore makes that class permanently non-flammable rather than merely hard to
+        ! ignite: effective_moisture never falls below 1, and CalculateFuelBurnt's "very
+        ! wet litter" branch zeroes frac_burnt at every value of fwet_moss_tot.
+        !
+        ! MEF is MEF_a - MEF_b*log(sav_fuel) (MoistureOfExtinction, below), so for moss it
+        ! is fixed by the moss entries of fates_fire_SAV on the FATES parameter file and by
+        ! nothing else, rising as SAV falls: at the shipped SAV of 66 /cm it is 0.2475
+        ! m3/m3. A moss class burns while fwet_moss_tot is under
+        ! (MEF - hlm_moss_fuel_moisture_*_intercept)/hlm_moss_fuel_moisture_*_slope, both
+        ! set by the host; at the shipped intercept of 0 and slope of 0.7 that puts both
+        ! moss classes' extinction at fwet_moss_tot = 0.354.
+        !
+        ! On a patch with no live vegetation, fwet_moss_tot is taken from the soil proxy.
+        if (fuel_classes%moss_classes_present()) then
+          moisture(fuel_classes%live_moss()) = max(0.0_r8,                              &
+            hlm_moss_fuel_moisture_live_intercept + hlm_moss_fuel_moisture_live_slope*fwet_moss_tot)
+          moisture(fuel_classes%dead_moss()) = max(0.0_r8,                              &
+            hlm_moss_fuel_moisture_dead_intercept + hlm_moss_fuel_moisture_dead_slope*fwet_moss_tot)
+        end if
+
         this%average_moisture_notrunks = 0.0_r8
         this%MEF_notrunks = 0.0_r8
         do i = 1, num_fuel_classes
@@ -387,6 +453,7 @@ module FatesFuelMod
       use SFParamsMod, only : SF_val_mid_moisture_Slope, SF_val_min_moisture
       use SFParamsMod, only : SF_val_low_moisture_Coeff, SF_val_low_moisture_Slope
       use SFParamsMod, only : SF_val_miner_total
+      use FatesInterfaceTypesMod, only : hlm_moss_max_burn_frac
 
       ! ARGUMENTS:
       class(fuel_type), intent(inout) :: this                            ! fuel class
@@ -395,10 +462,14 @@ module FatesFuelMod
       ! LOCALS:
       real(r8) :: rel_moisture  ! relative moisture of fuel (moist/moisture of extinction) [unitless]
       integer  :: i             ! looping index
+      integer  :: live_moss_i   ! index of the live moss fuel class; 0 if the moss classes are absent
       
-      ! CONSTANTS:
-      real(r8), parameter :: max_grass_frac = 0.8_r8 ! maximum fraction burnt for live grass fuels
-      
+      ! Resolve the live moss class index once. It is looked up here rather than inside the
+      ! loop because fuel_classes%live_moss() aborts when the moss fuel classes are absent,
+      ! and Fortran does not guarantee short-circuit evaluation of .and.
+      live_moss_i = 0
+      if (fuel_classes%moss_classes_present()) live_moss_i = fuel_classes%live_moss()
+
       this%frac_burnt(:) = 1.0_r8
         
       ! Calculate fraction of litter is burnt for all classes. 
@@ -426,6 +497,15 @@ module FatesFuelMod
         ! we can't ever kill all of the grass
         if (i == fuel_classes%live_grass()) then
           this%frac_burnt(i) = min(max_grass_frac, this%frac_burnt(i))
+        else if (i == live_moss_i) then
+          ! Moss does not inherit the grass cap above, which exists because we can't ever
+          ! kill all of the grass; moss carries no such assumption.
+          ! Live moss gets its own limit instead, which defaults to 1.0, at
+          ! which this min is a no-op; the knob exists so that the cap can be tightened
+          ! during tuning without a code change. Note the capped value is still scaled by
+          ! (1 - SF_val_miner_total) below, exactly as grass's cap is, so, with a positive SF_val_miner_total, even uncapped a fire never consumes a whole moss mat, and a cap dialed in
+          ! during tuning is not the fraction that finally reaches moss fire mortality (fire_mort, set in CalculatePostFireMortality).
+          this%frac_burnt(i) = min(hlm_moss_max_burn_frac, this%frac_burnt(i))
         end if
         
         ! reduce fraction burnt based on mineral content
@@ -469,5 +549,27 @@ module FatesFuelMod
       tau_l = min(8.0_r8, tau_l) 
 
     end subroutine CalculateResidenceTime
+
+    subroutine Deallocate(this)
+      ! DESCRIPTION:
+      !   Deallocate fuel class
+
+      ! ARGUMENTS:
+      class(fuel_type), intent(inout) :: this ! fuel class
+
+      if (allocated(this%loading)) then
+         deallocate(this%loading)
+      end if
+      if (allocated(this%frac_loading)) then
+         deallocate(this%frac_loading)
+      end if
+      if (allocated(this%frac_burnt)) then
+         deallocate(this%frac_burnt)
+      end if
+      if (allocated(this%effective_moisture)) then
+         deallocate(this%effective_moisture)
+      end if
+
+    end subroutine Deallocate
     
 end module FatesFuelMod

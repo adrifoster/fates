@@ -34,6 +34,8 @@ module EDTypesMod
   use FatesConstantsMod,     only : n_dbh_bins, n_dist_types
   use shr_log_mod,           only : errMsg => shr_log_errMsg
   use SFFireWeatherMod,      only : fire_weather
+  use PRTParametersMod,      only : prt_params
+  use FatesConstantsMod,     only : ifalse
 
   implicit none
   private               ! By default everything is private
@@ -604,6 +606,7 @@ module EDTypesMod
   public :: dump_site
   public :: CalculateTreeGrassAreaSite
   public :: set_patchno
+  public :: recruit_canopy_trim
   
 contains
 
@@ -850,5 +853,25 @@ contains
      endif
 
    end function get_secondary_young_fraction
+
+   ! ============================================================================
+
+   function recruit_canopy_trim(ipft) result(canopy_trim)
+
+     ! The canopy trim a new recruit of PFT ipft starts with. A non-vascular plant
+     ! (moss) starts untrimmed: its leaf, height, and dbh are one quantity, and a
+     ! trimmed recruit would carry less leaf than its dbh implies until trimming
+     ! caught up.
+
+     integer, intent(in) :: ipft  ! PFT index
+     real(r8)            :: canopy_trim  ! initial canopy trim [0-1]
+
+     if (prt_params%vascular(ipft) == ifalse) then
+        canopy_trim = 1.0_r8
+     else
+        canopy_trim = init_recruit_trim
+     end if
+
+   end function recruit_canopy_trim
 
 end module EDTypesMod

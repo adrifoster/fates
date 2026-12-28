@@ -23,6 +23,7 @@ module FatesRestartInterfaceMod
   use FatesInterfaceTypesMod,  only : bc_in_type
   use FatesInterfaceTypesMod,  only : bc_out_type
   use FatesInterfaceTypesMod,  only : hlm_use_planthydro
+  use FatesInterfaceTypesMod,  only : hlm_use_moss
   use FatesInterfaceTypesMod,  only : hlm_parteh_mode
   use FatesInterfaceTypesMod,  only : hlm_use_sp
   use FatesInterfaceTypesMod,  only : hlm_use_nocomp, hlm_use_fixed_biogeog
@@ -30,6 +31,7 @@ module FatesRestartInterfaceMod
   use FatesInterfaceTypesMod,  only : fates_maxElementsPerSite
   use FatesInterfaceTypesMod,  only : hlm_use_tree_damage
   use FatesInterfaceTypesMod,  only : hlm_hio_ignore_val
+  use FatesInterfaceTypesMod,  only : num_fuel_classes
   use FatesHydraulicsMemMod,   only : nshell
   use FatesHydraulicsMemMod,   only : n_hypool_ag
   use FatesHydraulicsMemMod,   only : n_hypool_troot
@@ -46,7 +48,6 @@ module FatesRestartInterfaceMod
   use FatesInterfaceTypesMod,  only : hlm_regeneration_model
   use FatesLitterMod,          only : litter_type
   use FatesLitterMod,          only : ncwd
-  use FatesFuelClassesMod,     only : num_fuel_classes
   use FatesLitterMod,          only : ndcmpy
   use EDTypesMod,              only : area
   use EDTypesMod,              only : set_patchno
@@ -124,6 +125,7 @@ module FatesRestartInterfaceMod
   integer :: ir_emadcxdt_co
   integer :: ir_cx0_co
   integer :: ir_cnplimiter_co
+  integer :: ir_d_cum_co
   integer :: ir_daily_nh4_uptake_co
   integer :: ir_daily_no3_uptake_co
   integer :: ir_daily_n_fixation_co
@@ -213,6 +215,7 @@ module FatesRestartInterfaceMod
   integer :: ir_agcwd_litt
   integer :: ir_bgcwd_litt
   integer :: ir_leaf_litt
+  integer :: ir_moss_litt
   integer :: ir_fnrt_litt
   integer :: ir_seed_litt
   integer :: ir_seedgerm_litt
@@ -232,6 +235,7 @@ module FatesRestartInterfaceMod
   integer :: ir_agcwd_frag_litt
   integer :: ir_bgcwd_frag_litt
   integer :: ir_lfines_frag_litt
+  integer :: ir_mfines_frag_litt
   integer :: ir_rfines_frag_litt
 
   integer :: ir_scorch_ht_pa_pft
@@ -911,6 +915,13 @@ contains
             hlms='CLM:ALM', initialize=initialize_variables, ivar=ivar, index = ir_flux_lig_p)
        
     end if
+
+    if (hlm_use_moss == itrue) then
+       call this%set_restart_var(vname='fates_d_cum', vtype=cohort_r8, &
+            long_name='ed cohort - consecutive days with NPP at or below zero (moss)', &
+            units='days', flushval = flushzero, &
+            hlms='CLM:ALM', initialize=initialize_variables, ivar=ivar, index = ir_d_cum_co )
+    end if
        
     call this%set_restart_var(vname='fates_size_class_lasttimestep', vtype=cohort_int, &
          long_name='ed cohort - size-class last timestep', units='index', flushval = flushzero, &
@@ -1159,6 +1170,13 @@ contains
             units='kg/m2', veclength=num_elements, flushval = flushzero, &
             hlms='CLM:ALM', initialize=initialize_variables, ivar=ivar, index = ir_leaf_litt)
 
+       if (hlm_use_moss == itrue) then
+          call this%RegisterCohortVector(symbol_base='fates_moss_fines', vtype=cohort_r8, &
+               long_name_base='above ground dead moss litter',  &
+               units='kg/m2', veclength=num_elements, flushval = flushzero, &
+               hlms='CLM:ALM', initialize=initialize_variables, ivar=ivar, index = ir_moss_litt)
+       end if
+
        call this%RegisterCohortVector(symbol_base='fates_fnrt_fines', vtype=cohort_r8, &
             long_name_base='fine root litter',  &
             units='kg/m2', veclength=num_elements, flushval = flushzero, &
@@ -1199,6 +1217,13 @@ contains
             long_name_base='frag flux from leaf fines',  &
             units='kg/m2/day', veclength=num_elements, flushval = flushzero, &
             hlms='CLM:ALM', initialize=initialize_variables, ivar=ivar, index = ir_lfines_frag_litt)
+
+       if (hlm_use_moss == itrue) then
+          call this%RegisterCohortVector(symbol_base='fates_mfines_frag', vtype=cohort_r8, &
+               long_name_base='frag flux from dead moss fines',  &
+               units='kg/m2/day', veclength=num_elements, flushval = flushzero, &
+               hlms='CLM:ALM', initialize=initialize_variables, ivar=ivar, index = ir_mfines_frag_litt)
+       end if
 
        call this%RegisterCohortVector(symbol_base='fates_rfines_frag', vtype=cohort_r8, &
             long_name_base='frag flux from froot fines',  &
@@ -2800,6 +2825,10 @@ contains
                    this%rvars(ir_po4uptakeflux_co)%r81d(io_idx_co) = bc_in(s)%plant_p_uptake_flux(icomp,1)
                 end if
 
+                if (hlm_use_moss == itrue) then
+                   this%rvars(ir_d_cum_co)%r81d(io_idx_co) = ccohort%d_cum
+                end if
+
                 if(hlm_use_planthydro==itrue)then
 
                    ! Load the water contents
@@ -2972,6 +3001,10 @@ contains
                    do i = 1,ndcmpy
                       this%rvars(ir_leaf_litt+el)%r81d(io_idx_pa_dc) = litt%leaf_fines(i)
                       this%rvars(ir_lfines_frag_litt+el)%r81d(io_idx_pa_dc) = litt%leaf_fines_frag(i)
+                      if (hlm_use_moss == itrue) then
+                         this%rvars(ir_moss_litt+el)%r81d(io_idx_pa_dc) = litt%moss_fines(i)
+                         this%rvars(ir_mfines_frag_litt+el)%r81d(io_idx_pa_dc) = litt%moss_fines_frag(i)
+                      end if
                       io_idx_pa_dc = io_idx_pa_dc + 1
                       do ilyr=1,sites(s)%nlevsoil
                          this%rvars(ir_fnrt_litt+el)%r81d(io_idx_pa_dcsl) = litt%root_fines(i,ilyr)
@@ -3270,6 +3303,7 @@ contains
              ! and transfering in mass
              do el=1,num_elements
                 call newp%litter(el)%InitConditions(init_leaf_fines=fates_unset_r8, &
+                     init_moss_fines=fates_unset_r8, &
                      init_root_fines=fates_unset_r8, &
                      init_ag_cwd=fates_unset_r8, &
                      init_bg_cwd=fates_unset_r8, &
@@ -3871,6 +3905,10 @@ contains
                    bc_in(s)%plant_p_uptake_flux(icomp,1) = this%rvars(ir_po4uptakeflux_co)%r81d(io_idx_co)
                 end if
 
+                if (hlm_use_moss == itrue) then
+                   ccohort%d_cum = this%rvars(ir_d_cum_co)%r81d(io_idx_co)
+                end if
+
                 ccohort%seed_prod    = rio_seed_prod_co(io_idx_co)
                 ccohort%size_class_lasttimestep = rio_size_class_lasttimestep(io_idx_co)
                 ccohort%dbh          = rio_dbh_co(io_idx_co)
@@ -4041,6 +4079,13 @@ contains
                    do i = 1,ndcmpy
                       litt%leaf_fines(i) = this%rvars(ir_leaf_litt+el)%r81d(io_idx_pa_dc)
                       litt%leaf_fines_frag(i) = this%rvars(ir_lfines_frag_litt+el)%r81d(io_idx_pa_dc)
+                      if (hlm_use_moss == itrue) then
+                         litt%moss_fines(i) = this%rvars(ir_moss_litt+el)%r81d(io_idx_pa_dc)
+                         litt%moss_fines_frag(i) = this%rvars(ir_mfines_frag_litt+el)%r81d(io_idx_pa_dc)
+                      else
+                         litt%moss_fines(i) = 0._r8
+                         litt%moss_fines_frag(i) = 0._r8
+                      end if
                       io_idx_pa_dc = io_idx_pa_dc + 1
                       do ilyr=1,nlevsoil
                          litt%root_fines(i,ilyr)      = this%rvars(ir_fnrt_litt+el)%r81d(io_idx_pa_dcsl)

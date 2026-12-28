@@ -24,6 +24,7 @@ module FatesPatchMod
   use EDParamsMod,            only : nlevleaf, nclmax, maxpft,max_cohort_per_patch
   use FatesConstantsMod,      only : n_dbh_bins, n_dist_types
   use FatesConstantsMod,      only : t_water_freeze_k_1atm
+  use FatesConstantsMod,      only : nearzero
   use FatesRunningSummMod,    only : ema_24hr, fixed_24hr, ema_lpa, ema_longterm
   use FatesRunningSummMod,    only : ema_sdlng_emerg_h2o, ema_sdlng_mort_par
   use FatesRunningSummMod,    only : ema_sdlng2sap_par, ema_sdlng_mdd
@@ -32,6 +33,8 @@ module FatesPatchMod
   use FatesRadiationMemMod,   only : num_rad_stream_types
   use FatesInterfaceTypesMod, only : hlm_hio_ignore_val
   use FatesInterfaceTypesMod, only : numpft
+  use FatesInterfaceTypesMod, only : hlm_use_moss
+  use FatesInterfaceTypesMod, only : hlm_moss_vcmax_fwet_thresh
   use shr_infnan_mod,         only : nan => shr_infnan_nan, assignment(=)
   use shr_log_mod,            only : errMsg => shr_log_errMsg
 
@@ -222,6 +225,19 @@ module FatesPatchMod
     ! FUELS AND FIRE
     ! fuel characteristics
     real(r8)              :: livegrass               ! total aboveground grass biomass in patch [kgC/m2]
+    real(r8)              :: livemoss                ! total aboveground moss biomass in patch [kgC/m2]
+
+    ! moss wetness proxies and their ingredients (all 0-1); see UpdateMossFwetLiq and
+    ! UpdateMossFwetTot. The liquid proxy is built from liquid soil water, the total proxy
+    ! from liquid plus ice. Each has its own canopy ingredient: the liquid proxy's comes from
+    ! canopy liquid alone, the total proxy's from canopy snow or liquid.
+    real(r8)              :: fwet_moss_liq           ! moss wetness proxy from liquid soil water [0-1]
+    real(r8)              :: fwet_moss_tot           ! moss wetness proxy from total soil water [0-1]
+    ! Three of the four ingredient members below are diagnostic-only: only history output and patch fusion read them. The fourth, fwet_moss_canopy_tot, is also the wetness the moss CO2 water film reads (see MossFilmWetness).
+    real(r8)              :: fwet_moss_soil_liq      ! top soil layer liquid saturation ingredient [0-1]
+    real(r8)              :: fwet_moss_soil_tot      ! top soil layer total saturation ingredient [0-1]
+    real(r8)              :: fwet_moss_canopy_tot    ! canopy water storage (snow or liquid) ingredient; also sets the moss CO2 water film [0-1]
+    real(r8)              :: fwet_moss_canopy_liq    ! canopy water storage (liquid alone) ingredient [0-1]
 
     ! fire spread
     real(r8)              :: ros_front               ! rate of forward  spread of fire [m/min]
@@ -266,7 +282,11 @@ module FatesPatchMod
       procedure :: InsertCohort
       procedure :: SortCohorts
       procedure :: UpdateTreeGrassArea
-      procedure :: UpdateLiveGrass
+      procedure :: UpdateLiveNonwoody
+      procedure :: UpdateMossFwetLiq
+      procedure :: UpdateMossFwetTot
+      procedure :: MossWetnessScaler
+      procedure :: MossFilmWetness
       procedure :: FreeMemory
       procedure :: Dump
       procedure :: CheckVars
@@ -522,6 +542,13 @@ module FatesPatchMod
   
       ! FUELS AND FIRE
       this%livegrass                    = nan 
+      this%livemoss                     = nan
+      this%fwet_moss_liq                = nan
+      this%fwet_moss_tot                = nan
+      this%fwet_moss_soil_liq           = nan
+      this%fwet_moss_soil_tot           = nan
+      this%fwet_moss_canopy_tot             = nan
+      this%fwet_moss_canopy_liq             = nan
       this%ros_front                    = nan
       this%ros_back                     = nan   
       this%tau_l                        = nan
@@ -613,6 +640,13 @@ module FatesPatchMod
 
       ! FIRE
       this%livegrass                         = 0.0_r8
+      this%livemoss                          = 0.0_r8
+      this%fwet_moss_liq                     = 0.0_r8
+      this%fwet_moss_tot                     = 0.0_r8
+      this%fwet_moss_soil_liq                = 0.0_r8
+      this%fwet_moss_soil_tot                = 0.0_r8
+      this%fwet_moss_canopy_tot                  = 0.0_r8
+      this%fwet_moss_canopy_liq                  = 0.0_r8
       this%ros_front                         = 0.0_r8
       this%ros_back                          = 0.0_r8
       this%tau_l                             = 0.0_r8
@@ -718,6 +752,7 @@ module FatesPatchMod
         call this%litter(el)%InitAllocate(num_pft, num_levsoil, element_list(el))
         call this%litter(el)%ZeroFlux()
         call this%litter(el)%InitConditions(init_leaf_fines=fates_unset_r8,  &
+          init_moss_fines=fates_unset_r8,                                    &
           init_root_fines=fates_unset_r8, init_ag_cwd=fates_unset_r8,        &
           init_bg_cwd=fates_unset_r8, init_seed=fates_unset_r8,              &
           init_seed_germ=fates_unset_r8)
@@ -824,35 +859,260 @@ module FatesPatchMod
 
     !===========================================================================
 
-    subroutine UpdateLiveGrass(this)
+    subroutine UpdateLiveNonwoody(this)
       !
       ! DESCRIPTION:
-      ! Calculates the sum of live grass biomass [kgC/m2] on a patch
+      ! Calculates the sum of live grass or moss biomass [kgC/m2] on a patch
     
       ! ARGUMENTS:
       class(fates_patch_type), intent(inout) :: this ! patch
       
       ! LOCALS:
       real(r8)                         :: live_grass    ! live grass [kgC/m2]
+      real(r8)                         :: live_moss     ! live moss [kgC/m2]
+      real(r8)                         :: biomass       ! aboveground biomass of cohort [kgC/m2]
       type(fates_cohort_type), pointer :: currentCohort ! cohort type
 
       live_grass = 0.0_r8
+      live_moss  = 0.0_r8
       currentCohort => this%tallest
       do while(associated(currentCohort))
-          ! for grasses sum all aboveground tissues
+          ! for grasses and moss sum all aboveground tissues
           if (prt_params%woody(currentCohort%pft) == ifalse) then 
-            live_grass = live_grass +                                      &
-              (currentCohort%prt%GetState(leaf_organ, carbon12_element) +  &
+            biomass = (currentCohort%prt%GetState(leaf_organ, carbon12_element) +  &
               currentCohort%prt%GetState(sapw_organ, carbon12_element) +   &
               currentCohort%prt%GetState(struct_organ, carbon12_element))* &
               currentCohort%n/this%area
+            if (prt_params%vascular(currentCohort%pft) == ifalse) then
+              live_moss = live_moss + biomass
+            else
+              live_grass = live_grass + biomass
+            end if
         endif
         currentCohort => currentCohort%shorter
       enddo
-      
-      this%livegrass = live_grass
 
-    end subroutine UpdateLiveGrass
+      this%livegrass = live_grass
+      this%livemoss  = live_moss
+
+    end subroutine UpdateLiveNonwoody
+
+    !===========================================================================
+
+    subroutine UpdateMossFwetLiq(this, liqcan, liqcanmx, exposed_vai, h2o_liqvol_top, watsat_top)
+      !
+      ! DESCRIPTION:
+      ! Diagnoses the liquid-water moss wetness proxy on a patch: the wetter of the top soil
+      ! layer's liquid saturation and the canopy water storage from canopy liquid alone.
+      ! Moss carries no thallus water state of its own in this design, so this proxy
+      ! stands in for thallus wetness; it is diagnostic only -- neither this routine nor the
+      ! quantity it produces holds or moves water.
+      !
+      ! That is a statement about moss, not about the model. The host does prognose
+      ! intercepted canopy water (liquid plus snow), passed in here as liqcan and its maximum
+      ! liqcanmx. What moss lacks is a pool of its own: that interception bucket is
+      ! a whole-canopy quantity for the patch, shared with any vascular cohorts in it and
+      ! governed by the host's leaf-interception scheme rather than by moss thallus hydrology.
+      !
+      ! This routine sets fwet_moss_soil_liq, fwet_moss_canopy_liq and fwet_moss_liq, and
+      ! touches nothing else. The liquid proxy drives moss photosynthetic capacity (through
+      ! the scaler) and moss leaf maintenance respiration (through the scaler, unless
+      ! hlm_moss_scale_resp_by_fwet is false). It does not drive moss fuel moisture, which
+      ! reads the total proxy, or the moss CO2 water film, which reads the total proxy's canopy ingredient. See UpdateMossFwetTot and MossFilmWetness.
+      !
+      ! Two properties of the inputs are worth knowing:
+      !
+      ! (1) h2o_liqvol_top is liquid volumetric water, top soil layer, not total: it comes
+      !     from bc_in%h2o_liqvol_sl(1), which the HLM fills every timestep
+      !     with liquid-only water. A frozen top soil layer therefore reads as dry,
+      !     since freezing removes water from the liquid phase that this proxy sees.
+      !
+      ! (2) liqcan leaves out canopy snow, so it never exceeds the total proxy's
+      !     canopy ingredient, and a canopy holding only snow reads as dry here.
+      !
+      ! Called every timestep by UpdateMossWetness().
+
+      ! ARGUMENTS:
+      class(fates_patch_type), intent(inout) :: this         ! patch
+      real(r8),                intent(in)    :: liqcan   ! canopy liquid water [kg H2O m-2]
+      real(r8),                intent(in)    :: liqcanmx ! canopy liquid water capacity [kg H2O m-2]
+      real(r8),                intent(in)    :: exposed_vai ! exposed vegetative area index (leaf+stem area index) [m2 m-2]
+      real(r8),                intent(in)    :: h2o_liqvol_top  ! liquid volumetric water, top soil layer [m3/m3]
+      real(r8),                intent(in)    :: watsat_top   ! porosity of top soil layer [m3/m3]
+
+      this%fwet_moss_soil_liq = MossSoilSaturation(h2o_liqvol_top, watsat_top)
+      if (exposed_vai <= 0._r8) then
+         ! Because this subroutine doesn't take total_vai (see UpdateMossFwetTot), it can't distinguish between snow-buried live vegetation (exposed_vai <= 0._r8) and zero live foliage (total_vai <= 0._r8). Fortunately, it's fine to do the same thing either way: force the liquid proxy to ignore any canopy moisture and use the soil proxy instead. This avoids possible endrun below, as well as avoiding spurious moisture due to the current [LS]AI floor of 0.1.
+         this%fwet_moss_canopy_liq = 0._r8
+      else
+         if (liqcanmx <= nearzero) then
+            write(fates_log(), *) 'exposed_vai = ', exposed_vai
+            write(fates_log(), *) 'liqcan      = ', liqcan
+            write(fates_log(), *) 'liqcanmx    = ', liqcanmx
+            call endrun(msg='Problem in UpdateMossFwetLiq: Liquid storage capacity is zero despite there being exposed vegetation')
+            ! return call is needed for unit testing
+            return
+         end if
+         this%fwet_moss_canopy_liq = CanopyStorageFraction(liqcan, liqcanmx)
+      end if
+      this%fwet_moss_liq = max(this%fwet_moss_soil_liq, this%fwet_moss_canopy_liq)
+
+    end subroutine UpdateMossFwetLiq
+
+    !===========================================================================
+
+    subroutine UpdateMossFwetTot(this, liqcan, liqcanmx, snocan, snocanmx, exposed_vai, total_vai, h2o_totvol_top, watsat_top)
+      !
+      ! DESCRIPTION:
+      ! Diagnoses the total-water moss wetness proxy on a patch: the wetter of the top soil
+      ! layer's total (liquid plus ice) saturation and the canopy water from the maximum of
+      ! canopy snow and liquid fractions of capacity. It is the counterpart of UpdateMossFwetLiq, which describes
+      ! what the proxy stands for and the caveats on its canopy input.
+      !
+      ! This routine sets fwet_moss_soil_tot, fwet_moss_canopy_tot and fwet_moss_tot, and
+      ! touches nothing else. The total proxy drives moss
+      ! fuel moisture, so that a frozen top soil layer does not read as dry. Its canopy ingredient, fwet_moss_canopy_tot, alone drives the moss CO2 water film; see MossFilmWetness.
+      ! h2o_totvol_top comes from bc_in%h2o_totvol_sl(1), which the HLM fills every timestep
+      ! with liquid plus ice.
+      !
+      ! Explicitly handles situations where all vegetation is buried by snow or where there is no
+      ! live vegetation at all.
+      !
+      ! Called every timestep by UpdateMossWetness().
+
+      ! ARGUMENTS:
+      class(fates_patch_type), intent(inout) :: this            ! patch
+      real(r8),                intent(in)    :: liqcan   ! canopy liquid water [kg H2O m-2]
+      real(r8),                intent(in)    :: liqcanmx ! canopy liquid water capacity [kg H2O m-2]
+      real(r8),                intent(in)    :: snocan   ! canopy snow water [kg H2O m-2]
+      real(r8),                intent(in)    :: snocanmx ! canopy snow water capacity [kg H2O m-2]
+      real(r8),                intent(in)    :: exposed_vai ! exposed vegetative area index (leaf+stem area index) [m2 m-2]
+      real(r8),                intent(in)    :: total_vai   ! total vegetative area index (leaf+stem area index) [m2 m-2]
+      real(r8),                intent(in)    :: h2o_totvol_top  ! total volumetric water, top soil layer [m3/m3]
+      real(r8),                intent(in)    :: watsat_top      ! porosity of top soil layer [m3/m3]
+
+      this%fwet_moss_soil_tot = MossSoilSaturation(h2o_totvol_top, watsat_top)
+      if (exposed_vai <= 0._r8) then
+         ! Ensure that snow-buried moss is not read as dry, but rather fully saturated
+         if (total_vai > 0._r8) then
+            this%fwet_moss_canopy_tot = 1._r8
+         else
+            ! There is no live vegetation. We thus set the canopy proxy to 0 so that the total proxy uses the soil proxy instead. This is important for moss litter moisture to get a reasonable value, since we don't prognostically track moss litter water like we do canopy water. This avoids possible endrun below, as well as avoiding spurious moisture due to the current [LS]AI floor of 0.1.
+            this%fwet_moss_canopy_tot = 0._r8
+         end if
+      else
+         if (liqcanmx <= nearzero) then
+            write(fates_log(), *) 'exposed_vai = ', exposed_vai
+            write(fates_log(), *) 'liqcan      = ', liqcan
+            write(fates_log(), *) 'liqcanmx    = ', liqcanmx
+            call endrun(msg='Problem in UpdateMossFwetTot: Liquid storage capacity is zero despite there being exposed vegetation')
+            ! return call is needed for unit testing
+            return
+         else if (snocanmx <= nearzero) then
+            write(fates_log(), *) 'exposed_vai = ', exposed_vai
+            write(fates_log(), *) 'snocan      = ', snocan
+            write(fates_log(), *) 'snocanmx    = ', snocanmx
+            call endrun(msg='Problem in UpdateMossFwetTot: Snow storage capacity is zero despite there being exposed vegetation')
+            ! return call is needed for unit testing
+            return
+         end if
+         this%fwet_moss_canopy_tot = max(CanopyStorageFraction(liqcan, liqcanmx), CanopyStorageFraction(snocan, snocanmx))
+      end if
+      this%fwet_moss_tot = max(this%fwet_moss_soil_tot, this%fwet_moss_canopy_tot)
+
+    end subroutine UpdateMossFwetTot
+
+    !===========================================================================
+
+    pure function MossSoilSaturation(h2o_vol_top, watsat_top) result(soil_saturation)
+      !
+      ! DESCRIPTION:
+      ! Saturation of the top soil layer, clamped to [0, 1], for either water phase. Zero
+      ! where the porosity is not positive (the host's -999 sentinel, for instance), which
+      ! guards the division.
+
+      ! ARGUMENTS:
+      real(r8), intent(in) :: h2o_vol_top  ! volumetric water of one phase, top soil layer [m3/m3]
+      real(r8), intent(in) :: watsat_top   ! porosity of top soil layer [m3/m3]
+
+      ! RESULT:
+      real(r8) :: soil_saturation ! top soil layer saturation [0-1]
+
+      if (watsat_top > nearzero) then
+        soil_saturation = max(0.0_r8, min(h2o_vol_top/watsat_top, 1.0_r8))
+      else
+        soil_saturation = 0.0_r8
+      end if
+
+    end function MossSoilSaturation
+
+    !===========================================================================
+
+    pure function CanopyStorageFraction(water, capacity) result(storage_fraction)
+    !
+    ! !DESCRIPTION:
+    ! Given an amount of water and a capacity, calculates the fractional storage. As a pure function, CanopyStorageFraction can't guard against near-zero denominator, so its callers must do so.
+    !
+    ! !ARGUMENTS
+    real(r8), intent(in) :: water     ! [kg m-2]
+    real(r8), intent(in) :: capacity  ! [kg m-2]
+    ! !RESULT
+    real(r8) :: storage_fraction  ! [unitless]
+
+    storage_fraction = min(1._r8, max(0._r8, water/capacity))
+
+    end function CanopyStorageFraction
+
+    !===========================================================================
+
+    real(r8) function MossWetnessScaler(this)
+      !
+      ! DESCRIPTION:
+      ! The moss wetness scaler, evaluated from the liquid-water moss wetness proxy: the
+      ! factor by which moss photosynthetic capacity -- and, unless
+      ! hlm_moss_scale_resp_by_fwet is off, moss leaf maintenance respiration -- is reduced
+      ! when the moss is drier than the threshold at which it performs fully.
+      !
+      ! This is the ONE definition of that factor. It is evaluated where it is used and
+      ! stored nowhere, so it is never stale: it needs no refresh after a restart read,
+      ! patch fusion or a proxy update, and it has no restart field of its own.
+      !
+      ! Only call it where moss is in use: hlm_moss_vcmax_fwet_thresh is unset when moss
+      ! is off.
+
+      ! ARGUMENTS:
+      class(fates_patch_type), intent(in) :: this  ! patch
+
+      ! hlm_moss_vcmax_fwet_thresh is validated by the host as strictly positive and no
+      ! greater than 1, so this division is safe and the min() is the only thing that can
+      ! bind. FATES itself only checks that it was set at all (check_allset).
+      MossWetnessScaler = min(1.0_r8, this%fwet_moss_liq/hlm_moss_vcmax_fwet_thresh)
+
+    end function MossWetnessScaler
+
+    !===========================================================================
+
+    real(r8) function MossFilmWetness(this)
+      !
+      ! DESCRIPTION:
+      ! The moss wetness that sets the thickness of the water film limiting CO2 supply
+      ! to a moss thallus [0-1].
+      !
+      ! This is the ONE definition of the wetness the moss CO2 water film reads. It is
+      ! the canopy ingredient of the total-water proxy alone (fwet_moss_canopy_tot), not
+      ! the total-water proxy itself, so that a wet top soil layer does not choke moss CO2
+      ! uptake whatever the moss canopy holds. Canopy snow still counts, as it does in
+      ! that ingredient: ice blocks CO2 diffusion as a water film does. A snow-buried
+      ! patch therefore reads as fully wet.
+      !
+      ! The ingredient it returns is set every timestep by UpdateMossFwetTot.
+
+      ! ARGUMENTS:
+      class(fates_patch_type), intent(in) :: this  ! patch
+
+      MossFilmWetness = this%fwet_moss_canopy_tot
+
+    end function MossFilmWetness
 
     !===========================================================================
 
@@ -1296,6 +1556,7 @@ module FatesPatchMod
         write(fates_log(),*) 'seed mass: ',sum(this%litter(el)%seed)
         write(fates_log(),*) 'seed germ mass: ',sum(this%litter(el)%seed_germ)
         write(fates_log(),*) 'leaf fines(pft): ',sum(this%litter(el)%leaf_fines)
+        if (hlm_use_moss == itrue) write(fates_log(),*) 'moss fines(pft): ',sum(this%litter(el)%moss_fines)
         write(fates_log(),*) 'root fines(pft,sl): ',sum(this%litter(el)%root_fines)
         write(fates_log(),*) 'ag_cwd(c): ',sum(this%litter(el)%ag_cwd)
         write(fates_log(),*) 'bg_cwd(c,sl): ',sum(this%litter(el)%bg_cwd)

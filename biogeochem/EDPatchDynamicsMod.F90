@@ -30,6 +30,7 @@ module EDPatchDynamicsMod
   use EDTypesMod           , only : min_patch_area_forced
   use FatesInterfaceTypesMod, only : hlm_regeneration_model
   use FatesInterfaceTypesMod, only : numpft
+  use FatesInterfaceTypesMod, only : hlm_use_moss
   use FatesConstantsMod     , only : dtype_ifall
   use FatesConstantsMod     , only : dtype_ilog
   use FatesConstantsMod     , only : dtype_ifire
@@ -123,6 +124,7 @@ module EDPatchDynamicsMod
   public :: patch_pft_size_profile
   public :: disturbance_rates
   public :: check_patch_area
+  public :: SurvivorLeafBurnFrac
   private:: fuse_2_patches
 
   character(len=*), parameter, private :: sourcefile = &
@@ -689,6 +691,7 @@ contains
                    ! and transfering in mass
                    do el=1,num_elements
                       call newPatch%litter(el)%InitConditions(init_leaf_fines=0._r8, &
+                           init_moss_fines=0._r8, &
                            init_root_fines=0._r8, &
                            init_ag_cwd=0._r8, &
                            init_bg_cwd=0._r8, &
@@ -1102,14 +1105,8 @@ contains
                                   ! Some of of the leaf mass from living plants has been
                                   ! burned off.  Here, we remove that mass, and
                                   ! tally it in the flux we sent to the atmosphere
-                                  if(prt_params%woody(currentCohort%pft) == itrue)then
-                                     leaf_burn_frac = currentCohort%fraction_crown_burned
-                                  else
-
-                                     ! Grasses determine their fraction of leaves burned here
-
-                                     leaf_burn_frac = currentPatch%fuel%frac_burnt(fuel_classes%live_grass())
-                                  endif
+                                  leaf_burn_frac = SurvivorLeafBurnFrac(currentCohort%pft, &
+                                       currentCohort%fraction_crown_burned, currentPatch%fuel%frac_burnt)
 
                                   ! Perform a check to make sure that spitfire gave
                                   ! us reasonable mortality and burn fraction rates
@@ -1468,6 +1465,7 @@ contains
                 ! Initialize the litter pools to zero
                 do el=1,num_elements
                    call buffer_patch%litter(el)%InitConditions(init_leaf_fines=0._r8, &
+                        init_moss_fines=0._r8, &
                         init_root_fines=0._r8, &
                         init_ag_cwd=0._r8, &
                         init_bg_cwd=0._r8, &
@@ -1726,6 +1724,33 @@ contains
 
   ! -----------------------------------------------------------------------------------------
 
+  function SurvivorLeafBurnFrac(pft, fraction_crown_burned, frac_burnt) result(leaf_burn_frac)
+    !
+    ! !DESCRIPTION:
+    !  Fraction of a fire survivor's leaf mass that the fire burns off; for a non-woody PFT the caller applies it to sapwood and structure as well as leaf. Woody plants lose
+    !  the fraction of their crown that burned, and other vascular plants the burnt
+    !  fraction of the live-grass fuel class. Moss survivors lose none: fire kills the moss
+    !  plants it consumes outright (CalculatePostFireMortality in SFMainMod), and the dead
+    !  plants' aboveground and reproductive mass burns in fire_litter_fluxes, so the plants it spares are unburnt.
+    !
+    ! !ARGUMENTS:
+    integer,  intent(in) :: pft                   ! the cohort's PFT index
+    real(r8), intent(in) :: fraction_crown_burned ! fraction of the cohort's crown burned [0-1]
+    real(r8), intent(in) :: frac_burnt(:)         ! the patch's burnt fraction of each fuel class [0-1]
+    real(r8)             :: leaf_burn_frac        ! fraction of the survivor's leaves burned [0-1]
+
+    if (prt_params%woody(pft) == itrue) then
+       leaf_burn_frac = fraction_crown_burned
+    else if (prt_params%vascular(pft) == ifalse) then
+       leaf_burn_frac = 0.0_r8
+    else
+       leaf_burn_frac = frac_burnt(fuel_classes%live_grass())
+    end if
+
+  end function SurvivorLeafBurnFrac
+
+  ! -----------------------------------------------------------------------------------------
+
   subroutine split_patch(currentSite, currentPatch, new_patch, fraction_to_keep, area_to_remove)
     !
     ! !DESCRIPTION:
@@ -1762,6 +1787,7 @@ contains
     ! pools will be populated shortly
     do el=1,num_elements
        call new_patch%litter(el)%InitConditions(init_leaf_fines=0._r8, &
+            init_moss_fines=0._r8, &
             init_root_fines=0._r8, &
             init_ag_cwd=0._r8, &
             init_bg_cwd=0._r8, &
@@ -2009,6 +2035,9 @@ contains
 
           new_litt%leaf_fines_frag(dcmpy) = new_litt%leaf_fines_frag(dcmpy) + &
                curr_litt%leaf_fines_frag(dcmpy) * patch_site_areadis/newPatch%area
+          
+          new_litt%moss_fines_frag(dcmpy) = new_litt%moss_fines_frag(dcmpy) + &
+               curr_litt%moss_fines_frag(dcmpy) * patch_site_areadis/newPatch%area
 
           do sl=1,currentSite%nlevsoil
              new_litt%root_fines_frag(dcmpy,sl) = new_litt%root_fines_frag(dcmpy,sl) + &
@@ -2111,6 +2140,22 @@ contains
 
           new_litt%leaf_fines(dcmpy) = new_litt%leaf_fines(dcmpy) + donatable_mass*donate_m2
           curr_litt%leaf_fines(dcmpy) = curr_litt%leaf_fines(dcmpy) + donatable_mass*retain_m2
+
+          ! Transfer dead moss fines
+          if (hlm_use_moss == itrue) then
+             frac_burnt = 0.0_r8
+             if (dist_type == dtype_ifire .and. currentPatch%fire == 1) then
+                frac_burnt = currentPatch%fuel%frac_burnt(fuel_classes%dead_moss())
+                burned_mass = curr_litt%moss_fines(dcmpy) * patch_site_areadis * frac_burnt
+                site_mass%burn_flux_to_atm(dist_type) = site_mass%burn_flux_to_atm(dist_type) + burned_mass
+             end if
+
+             donatable_mass              = curr_litt%moss_fines(dcmpy) * patch_site_areadis * &
+                                           (1._r8 - frac_burnt)
+
+             new_litt%moss_fines(dcmpy)  = new_litt%moss_fines(dcmpy) + donatable_mass*donate_m2
+             curr_litt%moss_fines(dcmpy) = curr_litt%moss_fines(dcmpy) + donatable_mass*retain_m2
+          end if
 
           ! Transfer root fines (none burns)
           do sl = 1,currentSite%nlevsoil
@@ -2322,10 +2367,17 @@ contains
 
           do dcmpy=1,ndcmpy
              dcmpy_frac = GetDecompyFrac(pft,leaf_organ,dcmpy)
-             new_litt%leaf_fines(dcmpy) = new_litt%leaf_fines(dcmpy) + &
-                  donatable_mass*donate_m2*dcmpy_frac
-             curr_litt%leaf_fines(dcmpy) = curr_litt%leaf_fines(dcmpy) + &
-                  donatable_mass*retain_m2*dcmpy_frac
+             if (prt_params%vascular(pft) == ifalse) then
+                new_litt%moss_fines(dcmpy) = new_litt%moss_fines(dcmpy) + &
+                                             donatable_mass*donate_m2*dcmpy_frac
+                curr_litt%moss_fines(dcmpy) = curr_litt%moss_fines(dcmpy) + &
+                                              donatable_mass*retain_m2*dcmpy_frac
+             else
+                new_litt%leaf_fines(dcmpy) = new_litt%leaf_fines(dcmpy) + &
+                                             donatable_mass*donate_m2*dcmpy_frac
+                curr_litt%leaf_fines(dcmpy) = curr_litt%leaf_fines(dcmpy) + &
+                                              donatable_mass*retain_m2*dcmpy_frac
+             end if
           end do
 
           site_mass%burn_flux_to_atm(dtype_ifire) = site_mass%burn_flux_to_atm(dtype_ifire) + burned_mass
@@ -2546,11 +2598,19 @@ contains
           ! Transfer leaves of dying trees to leaf litter (includes seeds too)
           do dcmpy=1,ndcmpy
              dcmpy_frac = GetDecompyFrac(pft,leaf_organ,dcmpy)
-             new_litt%leaf_fines(dcmpy) = new_litt%leaf_fines(dcmpy) + &
-                  num_dead*(leaf_m+repro_m)*donate_m2*dcmpy_frac
+             if (prt_params%vascular(pft) == ifalse) then
+                new_litt%moss_fines(dcmpy) = new_litt%moss_fines(dcmpy) + &
+                      num_dead*(leaf_m+repro_m)*donate_m2*dcmpy_frac
 
-             curr_litt%leaf_fines(dcmpy) = curr_litt%leaf_fines(dcmpy) + &
-                  num_dead*(leaf_m+repro_m)*retain_m2*dcmpy_frac
+                curr_litt%moss_fines(dcmpy) = curr_litt%moss_fines(dcmpy) + &
+                      num_dead*(leaf_m+repro_m)*retain_m2*dcmpy_frac
+             else
+                new_litt%leaf_fines(dcmpy) = new_litt%leaf_fines(dcmpy) + &
+                      num_dead*(leaf_m+repro_m)*donate_m2*dcmpy_frac
+
+                curr_litt%leaf_fines(dcmpy) = curr_litt%leaf_fines(dcmpy) + &
+                      num_dead*(leaf_m+repro_m)*retain_m2*dcmpy_frac
+             end if
           end do
 
           ! Pre-calculate Structural and sapwood, below and above ground, total mass [kg]
@@ -2806,10 +2866,17 @@ contains
 
              do dcmpy=1,ndcmpy
                 dcmpy_frac = GetDecompyFrac(pft,leaf_organ,dcmpy)
-                new_litt%leaf_fines(dcmpy) = new_litt%leaf_fines(dcmpy) + &
-                     donatable_mass*donate_m2*dcmpy_frac
-                curr_litt%leaf_fines(dcmpy) = curr_litt%leaf_fines(dcmpy) + &
-                     donatable_mass*retain_m2*dcmpy_frac
+                if (prt_params%vascular(pft) == ifalse) then
+                   new_litt%moss_fines(dcmpy) = new_litt%moss_fines(dcmpy) + &
+                        donatable_mass*donate_m2*dcmpy_frac
+                   curr_litt%moss_fines(dcmpy) = curr_litt%moss_fines(dcmpy) + &
+                        donatable_mass*retain_m2*dcmpy_frac
+                else
+                   new_litt%leaf_fines(dcmpy) = new_litt%leaf_fines(dcmpy) + &
+                        donatable_mass*donate_m2*dcmpy_frac
+                   curr_litt%leaf_fines(dcmpy) = curr_litt%leaf_fines(dcmpy) + &
+                        donatable_mass*retain_m2*dcmpy_frac
+                end if
              end do
 
              site_mass%burn_flux_to_atm(dtype_ilandusechange) = &
@@ -3309,6 +3376,13 @@ contains
     call rp%tveg_longterm%FuseRSumm(dp%tveg_longterm,rp%area*inv_sum_area)
 
     rp%livegrass               = (dp%livegrass*dp%area + rp%livegrass*rp%area) * inv_sum_area
+    rp%livemoss                = (dp%livemoss*dp%area + rp%livemoss*rp%area) * inv_sum_area
+    rp%fwet_moss_liq           = (dp%fwet_moss_liq*dp%area + rp%fwet_moss_liq*rp%area) * inv_sum_area
+    rp%fwet_moss_tot           = (dp%fwet_moss_tot*dp%area + rp%fwet_moss_tot*rp%area) * inv_sum_area
+    rp%fwet_moss_soil_liq      = (dp%fwet_moss_soil_liq*dp%area + rp%fwet_moss_soil_liq*rp%area) * inv_sum_area
+    rp%fwet_moss_soil_tot      = (dp%fwet_moss_soil_tot*dp%area + rp%fwet_moss_soil_tot*rp%area) * inv_sum_area
+    rp%fwet_moss_canopy_tot        = (dp%fwet_moss_canopy_tot*dp%area + rp%fwet_moss_canopy_tot*rp%area) * inv_sum_area
+    rp%fwet_moss_canopy_liq        = (dp%fwet_moss_canopy_liq*dp%area + rp%fwet_moss_canopy_liq*rp%area) * inv_sum_area
     rp%ros_front               = (dp%ros_front*dp%area + rp%ros_front*rp%area) * inv_sum_area
     rp%tau_l                   = (dp%tau_l*dp%area + rp%tau_l*rp%area) * inv_sum_area
     rp%tfc_ros              = (dp%tfc_ros*dp%area + rp%tfc_ros*rp%area) * inv_sum_area

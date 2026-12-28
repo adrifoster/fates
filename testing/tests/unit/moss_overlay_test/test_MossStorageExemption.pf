@@ -1,0 +1,308 @@
+module test_MossStorageExemption
+  !
+  ! DESCRIPTION:
+  !   Tests the carbon-starvation test in EDCohortDynamicsMod::terminate_cohorts, at
+  !   level 2. A cohort is terminated as carbon-starved when its live pools are all but
+  !   empty or its storage is. A non-vascular PFT whose storage cushion is zero has no
+  !   storage target and keeps no storage, so a moss cohort with leaves and a zero
+  !   cushion must not be terminated for empty storage. A moss cohort whose cushion
+  !   gives it a storage target still must, and so must a grass cohort even with no
+  !   storage target, since the exemption is for non-vascular PFTs only; and a moss
+  !   cohort whose leaf, sapwood and fine root are exhausted is culled whatever its
+  !   storage.
+  !
+  !   setUp gives the moss and grass columns a zero cushion, so neither has a storage
+  !   target; the one test that needs a storage target sets a positive moss cushion
+  !   itself.
+  !
+  !   Each test builds one patch holding one cohort, on a site allocated and zeroed by
+  !   EDInitMod's init_site_vars and zero_site, so that a terminated cohort can be sent
+  !   to litter and recorded in the site's termination diagnostics. The pools the
+  !   termination test reads are set explicitly, so they do not depend on how other
+  !   suites in this executable have overridden the moss column's allometry.
+  !
+  use FatesConstantsMod,          only : r8 => fates_r8
+  use FatesConstantsMod,          only : ifalse, itrue
+  use FatesConstantsMod,          only : leaves_on
+  use FatesConstantsMod,          only : i_term_mort_type_cstarv
+  use FatesCohortMod,             only : fates_cohort_type
+  use FatesPatchMod,              only : fates_patch_type
+  use EDTypesMod,                 only : ed_site_type
+  use FatesFactoryMod,            only : CohortFactory
+  use FatesFactoryMod,            only : PatchFactory
+  use EDInitMod,                  only : init_site_vars
+  use EDInitMod,                  only : zero_site
+  use EDCohortDynamicsMod,        only : terminate_cohorts
+  use FatesInterfaceTypesMod,     only : bc_in_type
+  use FatesInterfaceTypesMod,     only : bc_out_type
+  use FatesInterfaceTypesMod,     only : hlm_use_planthydro
+  use FatesInterfaceTypesMod,     only : hlm_use_sp
+  use FatesInterfaceTypesMod,     only : hlm_use_tree_damage
+  use FatesInterfaceTypesMod,     only : hlm_regeneration_model
+  use FatesInterfaceTypesMod,     only : numpft
+  use FatesRadiationMemMod,       only : num_swb
+  use EDParamsMod,                only : nclmax
+  use PRTParametersMod,           only : prt_params
+  use PRTGenericMod,              only : SetState
+  use PRTGenericMod,              only : carbon12_element
+  use PRTGenericMod,              only : leaf_organ
+  use PRTGenericMod,              only : store_organ
+  use PRTGenericMod,              only : sapw_organ
+  use PRTGenericMod,              only : fnrt_organ
+  use MossOverlayFixtureMod,      only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossStorageExemption
+     type(ed_site_type),     pointer :: site => null()  ! site the patch belongs to
+     type(fates_patch_type), pointer :: patch => null() ! patch holding the cohort under test
+     type(bc_in_type)  :: bc_in                         ! boundary conditions the site is built from
+     type(bc_out_type) :: bc_out                        ! unused by the routines here; required by init_site_vars
+     integer :: moss_pft                                ! index of the moss column
+     integer :: grass_pft                               ! index of the grass column used for the mirror
+   contains
+     procedure :: setUp
+     procedure :: tearDown
+  end type TestMossStorageExemption
+
+  ! terminate_cohorts level: 2 applies the carbon-starvation test
+  integer, parameter :: level_post_fusion = 2
+
+  ! Soil layer thicknesses of the site's column [m]. A terminated cohort's roots go to
+  ! litter over this column; nothing asserted here depends on its shape.
+  integer, parameter :: n_soil = 4
+  real(r8), parameter :: dz_soil(n_soil) = [0.1_r8, 0.2_r8, 0.4_r8, 0.8_r8] ! [1:n_soil]
+
+  ! Patch age [yr] and area [m2]
+  real(r8), parameter :: patch_age = 10.0_r8
+  real(r8), parameter :: patch_area = 100.0_r8
+
+  ! Cohort size. 50 plants on 100 m2 is far above every number-density floor, so the
+  ! only termination test the cohort can meet is carbon starvation.
+  real(r8), parameter :: n_plants = 50.0_r8
+  real(r8), parameter :: dbh_cohort = 2.0_r8 ! [cm]
+
+  ! Leaf carbon per plant [kgC]. Positive, so the live pools are not depleted and only
+  ! the storage clause of the starvation test can apply.
+  real(r8), parameter :: leaf_c_test = 1.0e-3_r8
+
+  ! Storage cushion (fates_alloc_storage_cushion). The storage target is
+  ! proportional to it, so zero means no storage target. setUp gives the zero value
+  ! to both the moss and grass columns; the positive value is used for moss only and
+  ! is the moss parameter file's own.
+  real(r8), parameter :: cushion_no_storage_target = 0.0_r8
+  real(r8), parameter :: cushion_with_storage_target = 1.2_r8
+
+  ! Live pools of a moss cohort whose leaf is exhausted [kgC per plant]. Each is
+  ! nonzero and distinct, and together they sum to 6e-11, below the 1e-10 the
+  ! starvation test uses for leaf + sapwood + fine root.
+  real(r8), parameter :: leaf_c_exhausted = 3.0e-11_r8
+  real(r8), parameter :: sapw_c_exhausted = 2.0e-11_r8
+  real(r8), parameter :: fnrt_c_exhausted = 1.0e-11_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossStorageExemption), intent(inout) :: this
+
+    integer :: j ! soil layer index
+
+    call InitMossOverlayGlobals()
+
+    hlm_use_planthydro = ifalse
+    hlm_use_sp = ifalse
+    hlm_use_tree_damage = ifalse
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+    this%grass_pft = findloc(prt_params%vascular(:) == itrue .and. prt_params%woody(:) == ifalse, .true., dim=1)
+
+    prt_params%cushion(this%moss_pft) = cushion_no_storage_target
+    prt_params%cushion(this%grass_pft) = cushion_no_storage_target
+
+    this%bc_in%nlevsoil = n_soil
+    allocate(this%bc_in%zi_sisl(0:n_soil))
+    allocate(this%bc_in%dz_sisl(n_soil))
+    allocate(this%bc_in%z_sisl(n_soil))
+    this%bc_in%zi_sisl(0) = 0.0_r8
+    do j = 1, n_soil
+       this%bc_in%dz_sisl(j) = dz_soil(j)
+       this%bc_in%zi_sisl(j) = this%bc_in%zi_sisl(j-1) + dz_soil(j)
+       this%bc_in%z_sisl(j) = this%bc_in%zi_sisl(j-1) + 0.5_r8*dz_soil(j)
+    end do
+    this%bc_in%max_rooting_depth_index_col = n_soil
+
+    allocate(this%site)
+    call init_site_vars(this%site, this%bc_in, this%bc_out)
+    call zero_site(this%site)
+
+    call PatchFactory(this%patch, patch_age, patch_area, num_swb, numpft, n_soil)
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine tearDown(this)
+    class(TestMossStorageExemption), intent(inout) :: this
+
+    if (associated(this%patch)) then
+       call this%patch%FreeMemory(hlm_regeneration_model, numpft)
+       deallocate(this%patch)
+    end if
+    if (associated(this%site)) then
+       deallocate(this%site)
+    end if
+    if (allocated(this%bc_in%zi_sisl)) deallocate(this%bc_in%zi_sisl)
+    if (allocated(this%bc_in%dz_sisl)) deallocate(this%bc_in%dz_sisl)
+    if (allocated(this%bc_in%z_sisl)) deallocate(this%bc_in%z_sisl)
+
+  end subroutine tearDown
+
+  ! ------------------------------------------------------------------------------------
+
+  subroutine AddEmptyStorageCohort(this, pft)
+    !
+    ! Adds to the patch a cohort of pft with leaves on, leaf carbon leaf_c_test and no
+    ! storage, marked as not new so that terminate_cohorts applies its level-2 tests.
+    !
+    class(TestMossStorageExemption), intent(inout) :: this
+    integer, intent(in) :: pft ! PFT index
+
+    type(fates_cohort_type), pointer :: cohort ! the cohort being added
+    real(r8) :: can_lai(nclmax)                ! canopy-layer LAI the factory needs [m2/m2]
+
+    can_lai(:) = 0.0_r8
+    allocate(cohort)
+    call CohortFactory(cohort, pft, can_lai, dbh=dbh_cohort, number=n_plants, &
+         status=leaves_on, canopy_trim=1.0_r8, patch_area=patch_area)
+    call SetState(cohort%prt, leaf_organ, carbon12_element, leaf_c_test, 1)
+    call SetState(cohort%prt, store_organ, carbon12_element, 0.0_r8)
+    cohort%isnew = .false.
+
+    call this%patch%InsertCohort(cohort)
+
+  end subroutine AddEmptyStorageCohort
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine terminateCohorts_mossNoTargetNoStore_survives(this)
+    ! terminate_cohorts must not terminate a moss cohort with leaves and no storage
+    ! target for having no storage.
+    !
+    ! One moss cohort of 50 plants on 100 m2, leaf 1e-3 kgC per plant, storage zero,
+    ! cushion zero. Nothing is recorded as terminated, and the cohort is still the
+    ! patch's only one. The grass counterpart,
+    ! terminateCohorts_grassNoTargetNoStore_terminatedAsCStarved, differs only in the PFT
+    ! (both have a zero cushion);
+    ! terminateCohorts_mossTargetNoStore_terminatedAsCStarved differs only in the
+    ! cushion.
+    class(TestMossStorageExemption), intent(inout) :: this
+
+    integer :: call_index ! caller tag terminate_cohorts takes for its debug output
+
+    call AddEmptyStorageCohort(this, this%moss_pft)
+
+    call_index = 1
+    call terminate_cohorts(this%site, this%patch, level_post_fusion, call_index, this%bc_in)
+
+    @assertTrue(associated(this%patch%shortest), message="moss cohort still in the patch")
+    @assertEqual(0.0_r8, sum(this%site%term_nindivs_canopy), message="plants recorded as terminated")
+
+  end subroutine terminateCohorts_mossNoTargetNoStore_survives
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine terminateCohorts_grassNoTargetNoStore_terminatedAsCStarved(this)
+    ! terminate_cohorts must terminate a grass cohort with no storage as carbon-starved,
+    ! even when it has no storage target.
+    !
+    ! One grass cohort of 50 plants on 100 m2, leaf 1e-3 kgC per plant, storage zero,
+    ! cushion zero. The zero cushion is what makes this a test of the exemption's
+    ! restriction to non-vascular PFTs: with a positive cushion the cohort would be
+    ! culled for having a storage target, vascular or not. The cohort leaves the patch,
+    ! and its 50 plants are recorded in the site's
+    ! canopy termination count under carbon starvation, in its size class and PFT. The
+    ! moss counterpart, terminateCohorts_mossNoTargetNoStore_survives, differs only in the
+    ! PFT.
+    class(TestMossStorageExemption), intent(inout) :: this
+
+    integer :: call_index ! caller tag terminate_cohorts takes for its debug output
+    integer :: size_class ! size class of the cohort before termination
+
+    call AddEmptyStorageCohort(this, this%grass_pft)
+    size_class = this%patch%shortest%size_class
+
+    call_index = 1
+    call terminate_cohorts(this%site, this%patch, level_post_fusion, call_index, this%bc_in)
+
+    @assertFalse(associated(this%patch%shortest), message="grass cohort removed from the patch")
+    @assertEqual(n_plants, this%site%term_nindivs_canopy(i_term_mort_type_cstarv, size_class, this%grass_pft), message="grass plants recorded as terminated for carbon starvation")
+
+  end subroutine terminateCohorts_grassNoTargetNoStore_terminatedAsCStarved
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine terminateCohorts_mossTargetNoStore_terminatedAsCStarved(this)
+    ! terminate_cohorts must terminate as carbon-starved a moss cohort with no storage
+    ! whose cushion gives it a storage target.
+    !
+    ! One moss cohort of 50 plants on 100 m2, leaf 1e-3 kgC per plant, storage zero,
+    ! cushion 1.2. Asserted as in the grass case. It differs from
+    ! terminateCohorts_mossNoTargetNoStore_survives only in the cushion, and from
+    ! terminateCohorts_grassNoTargetNoStore_terminatedAsCStarved only in the PFT and the
+    ! cushion.
+    class(TestMossStorageExemption), intent(inout) :: this
+
+    integer :: call_index ! caller tag terminate_cohorts takes for its debug output
+    integer :: size_class ! size class of the cohort before termination
+
+    prt_params%cushion(this%moss_pft) = cushion_with_storage_target
+
+    call AddEmptyStorageCohort(this, this%moss_pft)
+    size_class = this%patch%shortest%size_class
+
+    call_index = 1
+    call terminate_cohorts(this%site, this%patch, level_post_fusion, call_index, this%bc_in)
+
+    @assertFalse(associated(this%patch%shortest), message="moss cohort removed from the patch")
+    @assertEqual(n_plants, this%site%term_nindivs_canopy(i_term_mort_type_cstarv, size_class, this%moss_pft), message="moss plants recorded as terminated for carbon starvation")
+
+  end subroutine terminateCohorts_mossTargetNoStore_terminatedAsCStarved
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine terminateCohorts_mossLeafExhausted_terminatedAsCStarved(this)
+    ! terminate_cohorts must terminate as carbon-starved a moss cohort with no storage
+    ! target whose leaf, sapwood and fine root are exhausted.
+    !
+    ! One moss cohort of 50 plants on 100 m2, storage zero, cushion zero, so the
+    ! storage clause does not apply to it; leaf 3e-11, sapwood 2e-11 and fine root
+    ! 1e-11 kgC per plant, summing below 1e-10. Sapwood and fine root are set
+    ! explicitly because the factory leaves them at allometric values. Asserted as in
+    ! the grass case. It differs from terminateCohorts_mossNoTargetNoStore_survives only in
+    ! the live pools.
+    class(TestMossStorageExemption), intent(inout) :: this
+
+    integer :: call_index ! caller tag terminate_cohorts takes for its debug output
+    integer :: size_class ! size class of the cohort before termination
+
+    call AddEmptyStorageCohort(this, this%moss_pft)
+    call SetState(this%patch%shortest%prt, leaf_organ, carbon12_element, leaf_c_exhausted, 1)
+    call SetState(this%patch%shortest%prt, sapw_organ, carbon12_element, sapw_c_exhausted)
+    call SetState(this%patch%shortest%prt, fnrt_organ, carbon12_element, fnrt_c_exhausted)
+    size_class = this%patch%shortest%size_class
+
+    call_index = 1
+    call terminate_cohorts(this%site, this%patch, level_post_fusion, call_index, this%bc_in)
+
+    @assertFalse(associated(this%patch%shortest), message="moss cohort removed from the patch")
+    @assertEqual(n_plants, this%site%term_nindivs_canopy(i_term_mort_type_cstarv, size_class, this%moss_pft), message="moss plants recorded as terminated for carbon starvation")
+
+  end subroutine terminateCohorts_mossLeafExhausted_terminatedAsCStarved
+
+end module test_MossStorageExemption

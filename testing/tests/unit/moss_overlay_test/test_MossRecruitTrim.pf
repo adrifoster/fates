@@ -1,0 +1,88 @@
+module test_MossRecruitTrim
+  !
+  ! DESCRIPTION:
+  !   Tests EDTypesMod::recruit_canopy_trim, the canopy trim a new recruit starts with.
+  !   A moss recruit must start untrimmed, because trim scales the leaf target and moss
+  !   needs its leaf on the leaf-dbh identity from the day it recruits; every vascular
+  !   recruit must keep starting at init_recruit_trim, as before.
+  !
+  use FatesConstantsMod,     only : r8 => fates_r8
+  use FatesConstantsMod,     only : ifalse, itrue
+  use EDTypesMod,            only : recruit_canopy_trim
+  use EDTypesMod,            only : init_recruit_trim
+  use PRTParametersMod,      only : prt_params
+  use MossOverlayFixtureMod, only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossRecruitTrim
+   contains
+     procedure :: setUp
+  end type TestMossRecruitTrim
+
+  ! Canopy trim of an untrimmed plant
+  real(r8), parameter :: untrimmed = 1.0_r8
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossRecruitTrim), intent(inout) :: this
+
+    ! recruit_canopy_trim reads only prt_params%vascular. Other suites do override it,
+    ! but InitMossOverlayGlobals restores prt_params from its snapshot of the file's
+    ! values on every call, so there are no overrides to write here.
+    call InitMossOverlayGlobals()
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine recruitTrim_moss_isOne(this)
+    ! A recruit of a non-vascular PFT must start untrimmed.
+    !
+    ! Checks every non-vascular column in the parameter file; the precondition checks
+    ! there is at least one.
+    class(TestMossRecruitTrim), intent(inout) :: this
+
+    integer            :: ipft ! PFT index
+    character(len=64)  :: msg  ! assertion message naming the PFT
+
+    @assertTrue(any(prt_params%vascular(:) == ifalse), message="precondition: parameter file has a non-vascular PFT")
+
+    do ipft = 1, size(prt_params%vascular)
+       if (prt_params%vascular(ipft) /= ifalse) cycle
+       write(msg, '(a,i0)') 'recruit trim of non-vascular PFT ', ipft
+       @assertEqual(untrimmed, recruit_canopy_trim(ipft), message=trim(msg))
+    end do
+
+  end subroutine recruitTrim_moss_isOne
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine recruitTrim_vascular_isInitRecruitTrim(this)
+    ! A recruit of a vascular PFT must start at init_recruit_trim.
+    !
+    ! Checks every vascular column in the parameter file, woody and not. The
+    ! precondition checks that init_recruit_trim is not one, without which this test and
+    ! recruitTrim_moss_isOne could not tell the two branches apart.
+    class(TestMossRecruitTrim), intent(inout) :: this
+
+    integer            :: ipft ! PFT index
+    character(len=64)  :: msg  ! assertion message naming the PFT
+
+    @assertTrue(init_recruit_trim /= untrimmed, message="precondition: init_recruit_trim is not one")
+    @assertTrue(any(prt_params%vascular(:) == itrue), message="precondition: parameter file has a vascular PFT")
+
+    do ipft = 1, size(prt_params%vascular)
+       if (prt_params%vascular(ipft) /= itrue) cycle
+       write(msg, '(a,i0)') 'recruit trim of vascular PFT ', ipft
+       @assertEqual(init_recruit_trim, recruit_canopy_trim(ipft), message=trim(msg))
+    end do
+
+  end subroutine recruitTrim_vascular_isInitRecruitTrim
+
+end module test_MossRecruitTrim

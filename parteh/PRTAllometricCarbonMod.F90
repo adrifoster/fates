@@ -34,6 +34,9 @@ module PRTAllometricCarbonMod
   use FatesAllometryMod   , only : bagw_allom
   use FatesAllometryMod   , only : h_allom
   use FatesAllometryMod   , only : CheckIntegratedAllometries
+  use FatesAllometryMod   , only : dbh_from_bleaf
+  use FatesAllometryMod   , only : is_trs_tree
+  use FatesAllometryMod   , only : is_trs_nontree
 
   use FatesGlobals        , only : endrun => fates_endrun
   use FatesGlobals        , only : fates_log
@@ -45,12 +48,13 @@ module PRTAllometricCarbonMod
   use FatesConstantsMod   , only : TRS_regeneration        
   use FatesConstantsMod   , only : default_regeneration
   use FatesConstantsMod   , only : TRS_no_seedling_dyn
-  use FatesConstantsMod   , only : min_max_dbh_for_trees 
   use FatesIntegratorsMod , only : RKF45
   use FatesIntegratorsMod , only : Euler
   use FatesConstantsMod   , only : calloc_abs_error
   use FatesConstantsMod   , only : nearzero
   use FatesConstantsMod   , only : itrue
+  use FatesConstantsMod   , only : ifalse
+  use FatesConstantsMod   , only : moss_leaf_floor
   use FatesConstantsMod   , only : years_per_day
   use FatesInterfaceTypesMod, only : hlm_day_of_year
   use FatesInterfaceTypesMod, only : hlm_regeneration_model
@@ -352,6 +356,7 @@ module PRTAllometricCarbonMod
     real(r8) :: sapw_c_flux           ! Transfer into sapwood at various stages [kgC]
     real(r8) :: store_c_flux          ! Transfer into storage at various stages [kgC]
     real(r8) :: repro_c_flux          ! Transfer into reproduction at the final stage [kgC]
+    real(r8) :: leaf_c_draw           ! Leaf carbon a non-vascular plant spends on a deficit [kgC]
     real(r8) :: struct_c_flux         ! Transfer into structure at various stages [kgC]
 
     real(r8),dimension(max_nleafage) :: leaf_c0 
@@ -584,6 +589,31 @@ module PRTAllometricCarbonMod
          end if
 
          ! -----------------------------------------------------------------------------------
+         ! III 1/2. Non-vascular plants (moss) pay a carbon deficit from leaf.
+         !      Moss carries no storage, and its maintenance respiration is leaf dark
+         !      respiration alone, so a deficit is charged to the leaf that incurred it
+         !      rather than sent to storage. Moss leaf, height, and dbh are one quantity,
+         !      so dbh is reset from the new leaf here and height does not lag a day.
+         !      The draw stops at moss_leaf_floor so that leaf, and with it dbh, stays
+         !      above zero; a cohort left at the floor is below the termination
+         !      threshold and is removed as carbon-starved later the same day. Whatever
+         !      the floor leaves undrawn is taken from storage below, as for any plant.
+         !      This must come after the leaf_c0 snapshot above, so that the draw is
+         !      counted in the leaf net allocation and PARTEH's mass check balances.
+         !      Moss has a single leaf age class, so leaf_c(1) holds all of its leaf.
+         ! -----------------------------------------------------------------------------------
+         if ( prt_params%vascular(ipft) == ifalse .and. carbon_balance < 0.0_r8 ) then
+            leaf_c_draw    = max(0.0_r8, min(-carbon_balance, leaf_c(1) - moss_leaf_floor))
+            leaf_c(1)      = leaf_c(1) - leaf_c_draw
+            carbon_balance = carbon_balance + leaf_c_draw
+            ! A cohort already at or below the floor draws nothing; its dbh is left alone,
+            ! and it is removed as carbon-starved later the same day.
+            if (leaf_c_draw > 0.0_r8) then
+               call dbh_from_bleaf(leaf_c(1), ipft, crowndamage, canopy_trim, elongf_leaf, dbh)
+            end if
+         end if
+
+         ! -----------------------------------------------------------------------------------
          ! IV. if carbon balance is negative, re-coup the losses from storage
          !       if it is positive, give some love to storage carbon
          ! -----------------------------------------------------------------------------------
@@ -601,7 +631,7 @@ module PRTAllometricCarbonMod
             ! increase storage, but not to replenish completely so we can still use some
             ! carbon for growth.
             store_below_target     = max(0.0_r8,target_store_c - store_c)
-            store_target_fraction  = max(0.0_r8, store_c/target_store_c )
+            store_target_fraction  = max(0.0_r8, store_c/max(target_store_c,nearzero) )
 
             store_c_flux           = min(store_below_target,carbon_balance * &
                  max(exp(-1.*store_target_fraction**4._r8) - exp( -1.0_r8 ),0.0_r8))
@@ -1061,13 +1091,13 @@ module PRTAllometricCarbonMod
                          ct_dagwdd, ct_dbgwdd, ct_dsapdd, ct_ddeaddd)
         call bstore_allom(dbh,ipft,crowndamage, canopy_trim,ct_store,ct_dstoredd)
 
-        ! If the TRS is switched off, or if the plant is a shrub or grass
+        ! If the TRS is switched off, or if the plant is a shrub, grass, or non-vascular plant
         ! then we use FATES's default reproductive allocation.
         ! We designate a plant a shrub or grass if its dbh at maximum height
-        ! is less than 15 cm
+        ! is less than 15 cm. A non-vascular plant's dbh is its mat height, not a stem diameter, so it is never a tree.
         
         if ( hlm_regeneration_model == default_regeneration .or. &
-             prt_params%allom_dbh_maxheight(ipft) < min_max_dbh_for_trees ) then
+             is_trs_nontree(ipft) ) then
 
            ! TRS is only for tree pfts
            ! Calculate fraction of carbon going towards reproduction
@@ -1081,7 +1111,7 @@ module PRTAllometricCarbonMod
            ! a pft-specific function of dbh. This allows for the representation of different
            ! reproductive schedules (Wenk and Falster, 2015)
         else if ( any(hlm_regeneration_model == [TRS_regeneration, TRS_no_seedling_dyn]) .and. &
-             prt_params%allom_dbh_maxheight(ipft) > min_max_dbh_for_trees ) then
+             is_trs_tree(ipft) ) then
 
            repro_fraction = prt_params%seed_alloc(ipft) * &
                 (exp(prt_params%repro_alloc_b(ipft) + prt_params%repro_alloc_a(ipft)*dbh*mm_per_cm) / &

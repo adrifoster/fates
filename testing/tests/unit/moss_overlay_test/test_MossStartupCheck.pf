@@ -1,0 +1,475 @@
+module test_MossStartupCheck
+  !
+  ! DESCRIPTION:
+  !   Tests the startup checks EDPftvarcon::FatesCheckParams makes on a non-vascular
+  !   (moss) PFT. Moss dbh is set from leaf carbon by inverting the leaf allometry, so
+  !   the run must stop unless the moss column has leaf allometry mode 2 with exponent
+  !   1, a zero storage-priority fraction, a trim limit of 1 and an evergreen leaf
+  !   habit, and unless the parameter file has exactly one leaf age class. Moss dbh is
+  !   also mat height in centimeters and moss crown area a fixed footprint per plant, so
+  !   the run must also stop unless the moss column has height allometry mode 3 with
+  !   coefficient 0.01 and exponent 1, a crown-area exponent of 0, and equal minimum and
+  !   maximum crown-area coefficients. Each test
+  !   breaks one of these on the moss column alone and asserts the stop's exact
+  !   message. A mirror runs the check on the moss parameter file as committed, whose
+  !   vascular columns break every per-PFT condition but equal crown-area coefficients, so it also shows that those checks
+  !   apply to non-vascular PFTs only. A second mirror shows that the leaf-age-class
+  !   check applies only when a moss PFT is present. A third mirror shows that the
+  !   crown-area coefficient check applies to non-vascular PFTs only.
+  !
+  !   Every test runs under the carbon-only PARTEH hypothesis with moss on, in the
+  !   cold-start, no-competition, fixed-biogeography configuration the moss parameter
+  !   file is set up for. The fixture restores prt_params, the trim limit and the
+  !   host-model switches before each test.
+  !
+  use FatesConstantsMod,      only : r8 => fates_r8
+  use FatesConstantsMod,      only : ifalse, itrue
+  use FatesConstantsMod,      only : ihard_season_decid
+  use FatesConstantsMod,      only : nearzero
+  use FatesInterfaceTypesMod, only : hlm_parteh_mode
+  use FatesInterfaceTypesMod, only : hlm_use_moss
+  use FatesInterfaceTypesMod, only : hlm_use_sp
+  use FatesInterfaceTypesMod, only : hlm_use_nocomp
+  use FatesInterfaceTypesMod, only : hlm_use_fixed_biogeog
+  use FatesInterfaceTypesMod, only : hlm_use_inventory_init
+  use FatesInterfaceTypesMod, only : hlm_use_planthydro
+  use PRTGenericMod,          only : carbon_only
+  use PRTParametersMod,       only : prt_params
+  use EDPftvarcon,            only : EDPftvarcon_inst
+  use EDPftvarcon,            only : FatesCheckParams
+  use FatesUnitTestUtils,     only : endrun_msg
+  use MossOverlayFixtureMod,  only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossStartupCheck
+     integer :: moss_pft ! index of the moss column
+   contains
+     procedure :: setUp
+  end type TestMossStartupCheck
+
+  ! Values that break one condition each, written over the moss column. Each is a value
+  ! a vascular column of the moss file carries, so it is one a parameter file can hold.
+  integer,  parameter :: lmode_bad = 5             ! fates_allom_lmode: the grass leaf allometry
+  real(r8), parameter :: d2bl2_bad = 1.7092_r8     ! fates_allom_d2bl2
+  real(r8), parameter :: store_priority_bad = 0.6_r8 ! fates_alloc_store_priority_frac
+  real(r8), parameter :: trim_limit_bad = 0.3_r8   ! fates_trim_limit
+  integer,  parameter :: hmode_bad = 1             ! fates_allom_hmode: the shrub columns' height allometry
+  real(r8), parameter :: d2h1_bad = 0.1812_r8      ! fates_allom_d2h1
+  real(r8), parameter :: d2h2_bad = 0.6384_r8      ! fates_allom_d2h2
+  real(r8), parameter :: blca_expnt_diff_bad = -0.487_r8   ! fates_allom_blca_expnt_diff
+  real(r8), parameter :: d2ca_coefficient_max_bad = 0.0408_r8 ! fates_allom_d2ca_coefficient_max
+
+  ! fates_allom_d2ca_coefficient_max written over a vascular column in the crown-area
+  ! coefficient mirror: the C4 grass column's value, so one a parameter file can hold,
+  ! and unequal to the coefficients of the column it is written over
+  real(r8), parameter :: d2ca_coefficient_max_vascular = 0.0862_r8
+
+  ! Number of leaf age classes in the leaf-age tests: one more than moss allows
+  integer, parameter :: nleafage_bad = 2
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    call InitMossOverlayGlobals()
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+
+    hlm_parteh_mode = carbon_only
+    hlm_use_moss = itrue
+    hlm_use_sp = ifalse
+    hlm_use_nocomp = itrue
+    hlm_use_fixed_biogeog = itrue
+    hlm_use_inventory_init = ifalse
+    ! Set explicitly rather than left at whatever the fixture holds: a run with moss
+    ! cannot use plant hydraulics, so the passing tests here need it off
+    hlm_use_planthydro = ifalse
+
+  end subroutine setUp
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossFileAsCommitted_passes(this)
+    ! FatesCheckParams must not stop a run on the moss parameter file as committed,
+    ! although its vascular columns break moss-only conditions.
+    !
+    ! The preconditions check that some vascular column breaks each per-PFT condition
+    ! the other tests here break on the moss column, except the equal crown-area
+    ! coefficients, which every column of the file meets; so this test fails if any
+    ! other check were applied to vascular PFTs as well.
+    ! checkParams_vascularCrownVariesWithSpread_passes is the mirror for that one
+    ! condition and differs from this test by one value on a vascular column. Every
+    ! other test in this file differs from this one only on the moss column (or the leaf
+    ! age count and, in the all-vascular leaf-age mirror, the moss switch).
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    logical :: vascular_other_hmode     ! some vascular column has a height mode other than 3
+    logical :: vascular_other_d2h1      ! some vascular column has fates_allom_d2h1 other than 0.01
+    logical :: vascular_other_d2h2      ! some vascular column has fates_allom_d2h2 other than 1
+    logical :: vascular_crown_exponent  ! some vascular column has a nonzero crown-area exponent
+
+    vascular_other_hmode = any(prt_params%vascular(:) == itrue .and. prt_params%allom_hmode(:) /= 3)
+    vascular_other_d2h1 = any(prt_params%vascular(:) == itrue .and. &
+         abs(prt_params%allom_d2h1(:) - 0.01_r8) > nearzero)
+    vascular_other_d2h2 = any(prt_params%vascular(:) == itrue .and. &
+         abs(prt_params%allom_d2h2(:) - 1.0_r8) > nearzero)
+    vascular_crown_exponent = any(prt_params%vascular(:) == itrue .and. &
+         abs(prt_params%allom_d2bl2(:) + prt_params%allom_blca_expnt_diff(:)) > nearzero)
+
+    @assertTrue(any(prt_params%vascular(:) == itrue .and. prt_params%allom_lmode(:) /= 2), message="precondition: a vascular column has leaf mode other than 2")
+    @assertTrue(any(prt_params%vascular(:) == itrue .and. prt_params%allom_d2bl2(:) /= 1.0_r8), message="precondition: a vascular column has d2bl2 other than 1")
+    @assertTrue(any(prt_params%vascular(:) == itrue .and. prt_params%leaf_stor_priority(:) /= 0.0_r8), message="precondition: a vascular column has a nonzero store priority")
+    @assertTrue(any(prt_params%vascular(:) == itrue .and. EDPftvarcon_inst%trim_limit(:) /= 1.0_r8), message="precondition: a vascular column has a trim limit other than 1")
+    @assertTrue(any(prt_params%vascular(:) == itrue .and. prt_params%phen_leaf_habit(:) == ihard_season_decid), message="precondition: a vascular column is not evergreen")
+    @assertTrue(vascular_other_hmode, message="precondition: a vascular column has height mode other than 3")
+    @assertTrue(vascular_other_d2h1, message="precondition: a vascular column has d2h1 other than 0.01")
+    @assertTrue(vascular_other_d2h2, message="precondition: a vascular column has d2h2 other than 1")
+    @assertTrue(vascular_crown_exponent, message="precondition: a vascular column has a nonzero crown-area exponent")
+    @assertEqual(1, size(prt_params%leaf_long, dim=2), message="precondition: the file has one leaf age class")
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertFalse(anyExceptions(), message="FatesCheckParams stopped a run on the moss file as committed")
+
+  end subroutine checkParams_mossFileAsCommitted_passes
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossOtherLeafMode_stops(this)
+    ! FatesCheckParams must stop a run whose moss PFT has a leaf allometry other than
+    ! the uncapped power law.
+    !
+    ! The moss column's fates_allom_lmode is 5, the grass allometry; nothing else
+    ! differs from checkParams_mossFileAsCommitted_passes.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    prt_params%allom_lmode(this%moss_pft) = lmode_bad
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require fates_allom_lmode = 2')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossOtherLeafMode_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossNonlinearLeaf_stops(this)
+    ! FatesCheckParams must stop a run whose moss leaf allometry is not linear in dbh.
+    !
+    ! The moss column's fates_allom_d2bl2 is 1.7092, and its
+    ! fates_allom_blca_expnt_diff moves with it to -1.7092 so that the crown-area
+    ! exponent, their sum, stays 0 and only the d2bl2 stop is made; nothing else differs from
+    ! checkParams_mossFileAsCommitted_passes.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    prt_params%allom_d2bl2(this%moss_pft) = d2bl2_bad
+    ! Derived rather than a value a column carries: it keeps the crown-area exponent at 0
+    prt_params%allom_blca_expnt_diff(this%moss_pft) = -d2bl2_bad
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require fates_allom_d2bl2 = 1')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossNonlinearLeaf_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossStorePriority_stops(this)
+    ! FatesCheckParams must stop a run whose moss PFT puts any of the day's carbon back
+    ! into turned-over leaf ahead of growth.
+    !
+    ! The moss column's fates_alloc_store_priority_frac is 0.6; nothing else differs
+    ! from checkParams_mossFileAsCommitted_passes.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    prt_params%leaf_stor_priority(this%moss_pft) = store_priority_bad
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require fates_alloc_store_priority_frac = 0')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossStorePriority_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossTrimmable_stops(this)
+    ! FatesCheckParams must stop a run whose moss PFT may be trimmed below full canopy.
+    !
+    ! The moss column's fates_trim_limit is 0.3; nothing else differs from
+    ! checkParams_mossFileAsCommitted_passes.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    EDPftvarcon_inst%trim_limit(this%moss_pft) = trim_limit_bad
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require fates_trim_limit = 1')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossTrimmable_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossDeciduous_stops(this)
+    ! FatesCheckParams must stop a run whose moss PFT is not evergreen.
+    !
+    ! The moss column's fates_phen_leaf_habit is season-deciduous; nothing else differs
+    ! from checkParams_mossFileAsCommitted_passes.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    prt_params%phen_leaf_habit(this%moss_pft) = ihard_season_decid
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require an evergreen fates_phen_leaf_habit')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossDeciduous_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossOtherHeightMode_stops(this)
+    ! FatesCheckParams must stop a run whose moss PFT has a height allometry other than
+    ! the two-parameter power law.
+    !
+    ! The moss column's fates_allom_hmode is 1, the shrub columns' height allometry; nothing else
+    ! differs from checkParams_mossFileAsCommitted_passes.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    prt_params%allom_hmode(this%moss_pft) = hmode_bad
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require fates_allom_hmode = 3')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossOtherHeightMode_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossOtherHeightScale_stops(this)
+    ! FatesCheckParams must stop a run whose moss height in meters is not its dbh read
+    ! in centimeters.
+    !
+    ! The moss column's fates_allom_d2h1 is 0.1812, the arctic grass coefficient;
+    ! nothing else differs from checkParams_mossFileAsCommitted_passes.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    prt_params%allom_d2h1(this%moss_pft) = d2h1_bad
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require fates_allom_d2h1 = 0.01')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossOtherHeightScale_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossNonlinearHeight_stops(this)
+    ! FatesCheckParams must stop a run whose moss height is not linear in dbh.
+    !
+    ! The moss column's fates_allom_d2h2 is 0.6384, the arctic grass exponent; nothing
+    ! else differs from checkParams_mossFileAsCommitted_passes.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    prt_params%allom_d2h2(this%moss_pft) = d2h2_bad
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require fates_allom_d2h2 = 1')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossNonlinearHeight_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossCrownGrowsWithDbh_stops(this)
+    ! FatesCheckParams must stop a run whose moss crown area per plant changes with dbh.
+    !
+    ! The crown-area exponent is fates_allom_d2bl2 + fates_allom_blca_expnt_diff. The
+    ! moss column's fates_allom_blca_expnt_diff is -0.487, the arctic grass value, so
+    ! with its fates_allom_d2bl2 of 1 the exponent is 0.513; d2bl2 is left alone,
+    ! because changing it would also make the d2bl2 stop. Nothing else differs from
+    ! checkParams_mossFileAsCommitted_passes.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+
+    prt_params%allom_blca_expnt_diff(this%moss_pft) = blca_expnt_diff_bad
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require fates_allom_d2bl2 + fates_allom_blca_expnt_diff = 0')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossCrownGrowsWithDbh_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossCrownVariesWithSpread_stops(this)
+    ! FatesCheckParams must stop a run whose moss crown area per plant changes with the
+    ! site's crown spread.
+    !
+    ! Crown area per plant runs from fates_allom_d2ca_coefficient_min to _max as the
+    ! site's spread goes from 0 to 1. The moss column's fates_allom_d2ca_coefficient_max
+    ! is 0.0408, the arctic grass value, while its minimum keeps the file's value; the
+    ! precondition checks that the two then differ. Nothing else differs from
+    ! checkParams_mossFileAsCommitted_passes. Its mirror is
+    ! checkParams_vascularCrownVariesWithSpread_passes.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+    logical :: moss_min_differs  ! the moss column's minimum differs from the maximum written over it
+
+    moss_min_differs = abs(prt_params%allom_d2ca_coefficient_min(this%moss_pft) - &
+         d2ca_coefficient_max_bad) > nearzero
+    @assertTrue(moss_min_differs, message="precondition: the moss minimum differs from the new maximum")
+
+    prt_params%allom_d2ca_coefficient_max(this%moss_pft) = d2ca_coefficient_max_bad
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require fates_allom_d2ca_coefficient_min = ' // &
+         'fates_allom_d2ca_coefficient_max')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossCrownVariesWithSpread_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_vascularCrownVariesWithSpread_passes(this)
+    ! FatesCheckParams must not stop a run in which only a vascular PFT's crown area per
+    ! plant changes with the site's crown spread.
+    !
+    ! Mirror of checkParams_mossCrownVariesWithSpread_stops, for the one moss-only
+    ! condition that every column of the moss file meets, so that
+    ! checkParams_mossFileAsCommitted_passes cannot show it is moss-only. The first
+    ! non-woody vascular column's fates_allom_d2ca_coefficient_max is 0.0862, the C4
+    ! grass value, while its minimum keeps the file's value; nothing else differs from
+    ! checkParams_mossFileAsCommitted_passes. The preconditions check that the altered
+    ! column is vascular, that its minimum and maximum are equal before the change and
+    ! differ after it, and that the moss column's are equal, so this test fails if the
+    ! crown-area coefficient check were applied to vascular PFTs as well.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    integer :: grass_pft              ! index of the vascular column altered
+    logical :: grass_min_eq_max       ! the altered column's coefficients are equal as read
+    logical :: grass_min_differs      ! the altered column's minimum differs from the maximum written over it
+    logical :: moss_min_eq_max        ! the moss column's coefficients are equal
+
+    grass_pft = findloc(prt_params%vascular(:) == itrue .and. prt_params%woody(:) == ifalse, .true., dim=1)
+
+    grass_min_eq_max = abs(prt_params%allom_d2ca_coefficient_min(grass_pft) - &
+         prt_params%allom_d2ca_coefficient_max(grass_pft)) <= nearzero
+    grass_min_differs = abs(prt_params%allom_d2ca_coefficient_min(grass_pft) - &
+         d2ca_coefficient_max_vascular) > nearzero
+    moss_min_eq_max = abs(prt_params%allom_d2ca_coefficient_min(this%moss_pft) - &
+         prt_params%allom_d2ca_coefficient_max(this%moss_pft)) <= nearzero
+    @assertEqual(itrue, prt_params%vascular(grass_pft), message="precondition: the altered column is vascular")
+    @assertTrue(grass_min_eq_max, message="precondition: the altered column has equal crown-area coefficients as read")
+    @assertTrue(grass_min_differs, message="precondition: the altered column's minimum differs from the new maximum")
+    @assertTrue(moss_min_eq_max, message="precondition: the moss column has equal crown-area coefficients")
+
+    prt_params%allom_d2ca_coefficient_max(grass_pft) = d2ca_coefficient_max_vascular
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertFalse(anyExceptions(), message="FatesCheckParams stopped a run whose vascular crown area varies with spread")
+
+  end subroutine checkParams_vascularCrownVariesWithSpread_passes
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_mossSeveralLeafAges_stops(this)
+    ! FatesCheckParams must stop a run with a moss PFT when the parameter file has more
+    ! than one leaf age class.
+    !
+    ! The number of leaf age classes is the second dimension of prt_params%leaf_long,
+    ! which the check reads; here it is widened to two classes, each holding the file's
+    ! one leaf longevity, so no per-class value is new. Nothing else differs from
+    ! checkParams_mossFileAsCommitted_passes. The fixture restores leaf_long, with its
+    ! original shape, before the next test.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    character(len=:), allocatable :: expected_msg ! message the stop must throw
+    real(r8), allocatable :: leaf_long_file(:,:)   ! [1:numpft, 1:1] leaf longevity as read
+
+    leaf_long_file = prt_params%leaf_long
+    deallocate(prt_params%leaf_long)
+    allocate(prt_params%leaf_long(size(leaf_long_file, dim=1), nleafage_bad))
+    prt_params%leaf_long(:,:) = spread(leaf_long_file(:,1), dim=2, ncopies=nleafage_bad)
+    expected_msg = endrun_msg('Non-vascular (moss) PFTs require exactly one leaf age class')
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertExceptionRaised(expected_msg)
+
+  end subroutine checkParams_mossSeveralLeafAges_stops
+
+  ! ------------------------------------------------------------------------------------
+
+  @Test
+  subroutine checkParams_allVascularSeveralLeafAges_passes(this)
+    ! FatesCheckParams must not stop a run with more than one leaf age class when no PFT
+    ! is non-vascular.
+    !
+    ! Mirror of checkParams_mossSeveralLeafAges_stops, with the same two leaf age
+    ! classes; it differs only in that the moss column is marked vascular in memory and
+    ! hlm_use_moss is off, so that the moss/vascular consistency check passes. It fails
+    ! if the leaf-age-class stop were applied whether or not a moss PFT is present.
+    class(TestMossStartupCheck), intent(inout) :: this
+
+    real(r8), allocatable :: leaf_long_file(:,:)   ! [1:numpft, 1:1] leaf longevity as read
+
+    prt_params%vascular(this%moss_pft) = itrue
+    hlm_use_moss = ifalse
+
+    leaf_long_file = prt_params%leaf_long
+    deallocate(prt_params%leaf_long)
+    allocate(prt_params%leaf_long(size(leaf_long_file, dim=1), nleafage_bad))
+    prt_params%leaf_long(:,:) = spread(leaf_long_file(:,1), dim=2, ncopies=nleafage_bad)
+
+    call FatesCheckParams(is_master=.true.)
+
+    @assertFalse(anyExceptions(), message="FatesCheckParams stopped an all-vascular run with several leaf age classes")
+
+  end subroutine checkParams_allVascularSeveralLeafAges_passes
+
+end module test_MossStartupCheck

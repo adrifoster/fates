@@ -27,7 +27,10 @@ list(APPEND fates_sources
   FatesSizeAgeTypeIndicesMod.F90
   FatesIntegratorsMod.F90
   FatesUtilsMod.F90
-  JSONParameterUtilsMod.F90)
+  JSONParameterUtilsMod.F90
+  EDInitMod.F90
+  ChecksBalancesMod.F90
+  FatesInventoryInitMod.F90)
 
 
 sourcelist_to_parent(fates_sources)

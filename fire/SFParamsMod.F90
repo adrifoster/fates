@@ -4,7 +4,9 @@ module SFParamsMod
    !
    use FatesConstantsMod,        only : r8 => fates_r8
    use FatesConstantsMod,        only : fates_check_param_set
-   use FatesFuelClassesMod,      only : num_fuel_classes
+   use FatesConstantsMod,        only : itrue, ifalse
+   use FatesInterfaceTypesMod,   only : num_fuel_classes
+   use FatesInterfaceTypesMod,   only : hlm_use_moss
    use FatesLitterMod,           only : ncwd
    use FatesGlobals,             only : fates_log
    use FatesGlobals,             only : endrun => fates_endrun
@@ -28,15 +30,15 @@ module SFParamsMod
    real(r8),protected, public :: SF_val_drying_ratio
    real(r8),protected, public :: SF_val_fire_threshold    ! threshold for fires that spread or go out. kW/m (Pyne 1996)
    real(r8),protected, public :: SF_val_CWD_frac(ncwd)
-   real(r8),protected, public :: SF_val_max_decomp(num_fuel_classes)
-   real(r8),protected, public :: SF_val_SAV(num_fuel_classes)
-   real(r8),protected, public :: SF_val_FBD(num_fuel_classes)
-   real(r8),protected, public :: SF_val_min_moisture(num_fuel_classes)
-   real(r8),protected, public :: SF_val_mid_moisture(num_fuel_classes)
-   real(r8),protected, public :: SF_val_low_moisture_Coeff(num_fuel_classes)
-   real(r8),protected, public :: SF_val_low_moisture_Slope(num_fuel_classes)
-   real(r8),protected, public :: SF_val_mid_moisture_Coeff(num_fuel_classes)
-   real(r8),protected, public :: SF_val_mid_moisture_Slope(num_fuel_classes)
+   real(r8),protected, allocatable, public :: SF_val_max_decomp(:)  ! [num_fuel_classes]
+   real(r8),protected, allocatable, public :: SF_val_SAV(:)  ! [num_fuel_classes]
+   real(r8),protected, allocatable, public :: SF_val_FBD(:)  ! [num_fuel_classes]
+   real(r8),protected, allocatable, public :: SF_val_min_moisture(:)  ! [num_fuel_classes]
+   real(r8),protected, allocatable, public :: SF_val_mid_moisture(:)  ! [num_fuel_classes]
+   real(r8),protected, allocatable, public :: SF_val_low_moisture_Coeff(:)  ! [num_fuel_classes]
+   real(r8),protected, allocatable, public :: SF_val_low_moisture_Slope(:)  ! [num_fuel_classes]
+   real(r8),protected, allocatable, public :: SF_val_mid_moisture_Coeff(:)  ! [num_fuel_classes]
+   real(r8),protected, allocatable, public :: SF_val_mid_moisture_Slope(:)  ! [num_fuel_classes]
     ! Prescribed fire relevant parameters
    real(r8),protected, public :: SF_val_rxfire_tpup   ! temperature upper threshold above which rx fire is disallowed
    real(r8),protected, public :: SF_val_rxfire_tplw   ! temperature lower threshold below which rx fire is disallowed
@@ -56,6 +58,7 @@ module SFParamsMod
 
    public :: TransferParamsSpitFire
    public :: SpitFireCheckParams
+   public :: SpitFireParamsInitForTesting
    
 contains
 
@@ -82,6 +85,15 @@ contains
 
 
      if(.not.is_master) return
+
+     ! Make sure number of fuel classes is correct given moss setting
+     if (hlm_use_moss == itrue .and. num_fuel_classes /= 8) then
+        write(fates_log(),*) 'Size of fates_litterclass on paramfile must be 8 for moss runs, got ' , num_fuel_classes
+        call endrun(msg=errMsg(sourcefile, __LINE__))
+     else if (hlm_use_moss == ifalse .and. num_fuel_classes /= 6) then
+        write(fates_log(),*) 'Size of fates_litterclass on paramfile must be 6 for non-moss runs, got ' , num_fuel_classes
+        call endrun(msg=errMsg(sourcefile, __LINE__))
+     end if
      
      ! Move these checks to initialization
      do c = 1,num_fuel_classes
@@ -122,13 +134,29 @@ contains
   end subroutine SpitFireCheckParams
 
   !-----------------------------------------------------------------------
-  subroutine SpitFireParamsInit()
+  subroutine SpitFireParamsInit(pstruct)
     ! Initialize all parameters to nan to ensure that we get valid
     ! values back from the host.
     
     use shr_infnan_mod , only : nan => shr_infnan_nan, assignment(=)
 
     implicit none
+
+    type(params_type), intent(in) :: pstruct  ! Data structure containing all parameters and dimensions
+
+    ! Get number of fuel classes from parameter file
+    num_fuel_classes = pstruct%GetDimSizeFromName('fates_litterclass')
+
+    ! Allocate variables with dimension num_fuel_classes
+    allocate(SF_val_max_decomp(num_fuel_classes))
+    allocate(SF_val_SAV(num_fuel_classes))
+    allocate(SF_val_FBD(num_fuel_classes))
+    allocate(SF_val_min_moisture(num_fuel_classes))
+    allocate(SF_val_mid_moisture(num_fuel_classes))
+    allocate(SF_val_low_moisture_Coeff(num_fuel_classes))
+    allocate(SF_val_low_moisture_Slope(num_fuel_classes))
+    allocate(SF_val_mid_moisture_Coeff(num_fuel_classes))
+    allocate(SF_val_mid_moisture_Slope(num_fuel_classes))
 
     SF_val_fdi_alpha = nan
     SF_val_miner_total = nan
@@ -166,6 +194,68 @@ contains
 
   ! ======================================================================
 
+  subroutine SpitFireParamsInitForTesting(min_moisture, mid_moisture,                   &
+       low_moisture_Coeff, low_moisture_Slope, mid_moisture_Coeff, mid_moisture_Slope,  &
+       miner_total)
+    !
+    ! DESCRIPTION:
+    !   Allocates and sets the SPITFIRE parameters that CalculateFuelBurnt reads, taking
+    !   them directly as arguments instead of from a parameter file.
+    !
+    !   FOR UNIT TESTS ONLY. Nothing in the model calls this and nothing in the model
+    !   should: the SF_val_* variables are protected so that the parameter file is their
+    !   only source in a real run, and this routine is the one sanctioned exception. It
+    !   exists because CalculateFuelBurnt is otherwise untestable from pFUnit, which left
+    !   the live-moss maximum burn fraction with no coverage at all.
+    !
+    !   Reading a parameter file instead would not work, and not merely for want of
+    !   plumbing: ReadParameters leads to SpitFireParamsInit, which takes num_fuel_classes
+    !   from the file. That would override the fuel class count in any test that sweeps
+    !   over it -- which the fire_fuel test does, running every case at both 6 and 8
+    !   classes. (FatesUnitTestParamReaderMod is linked into the unit-test binaries, so the
+    !   route is available; it is simply the wrong one here.)
+    !
+    !   Covers only what CalculateFuelBurnt reads. Widen it as more of SFParamsMod becomes
+    !   testable, but do not widen where it is called from.
+    !
+    !   num_fuel_classes must already be set by the caller. Any prior allocation is
+    !   discarded, so a test may call this repeatedly with different fuel class counts.
+
+    ! ARGUMENTS:
+    real(r8), intent(in) :: min_moisture(num_fuel_classes)       ! litter moisture threshold to be considered very dry
+    real(r8), intent(in) :: mid_moisture(num_fuel_classes)       ! litter moisture threshold to be considered medium dry
+    real(r8), intent(in) :: low_moisture_Coeff(num_fuel_classes) ! spitfire parameter, equation B1 Thonicke et al 2010
+    real(r8), intent(in) :: low_moisture_Slope(num_fuel_classes) ! spitfire parameter, equation B1 Thonicke et al 2010
+    real(r8), intent(in) :: mid_moisture_Coeff(num_fuel_classes) ! spitfire parameter, equation B1 Thonicke et al 2010
+    real(r8), intent(in) :: mid_moisture_Slope(num_fuel_classes) ! spitfire parameter, equation B1 Thonicke et al 2010
+    real(r8), intent(in) :: miner_total                          ! total mineral content of the fuel
+
+    if (allocated(SF_val_min_moisture)) deallocate(SF_val_min_moisture)
+    if (allocated(SF_val_mid_moisture)) deallocate(SF_val_mid_moisture)
+    if (allocated(SF_val_low_moisture_Coeff)) deallocate(SF_val_low_moisture_Coeff)
+    if (allocated(SF_val_low_moisture_Slope)) deallocate(SF_val_low_moisture_Slope)
+    if (allocated(SF_val_mid_moisture_Coeff)) deallocate(SF_val_mid_moisture_Coeff)
+    if (allocated(SF_val_mid_moisture_Slope)) deallocate(SF_val_mid_moisture_Slope)
+
+    allocate(SF_val_min_moisture(num_fuel_classes))
+    allocate(SF_val_mid_moisture(num_fuel_classes))
+    allocate(SF_val_low_moisture_Coeff(num_fuel_classes))
+    allocate(SF_val_low_moisture_Slope(num_fuel_classes))
+    allocate(SF_val_mid_moisture_Coeff(num_fuel_classes))
+    allocate(SF_val_mid_moisture_Slope(num_fuel_classes))
+
+    SF_val_min_moisture(:) = min_moisture(:)
+    SF_val_mid_moisture(:) = mid_moisture(:)
+    SF_val_low_moisture_Coeff(:) = low_moisture_Coeff(:)
+    SF_val_low_moisture_Slope(:) = low_moisture_Slope(:)
+    SF_val_mid_moisture_Coeff(:) = mid_moisture_Coeff(:)
+    SF_val_mid_moisture_Slope(:) = mid_moisture_Slope(:)
+    SF_val_miner_total = miner_total
+
+  end subroutine SpitFireParamsInitForTesting
+
+  ! ======================================================================
+
   subroutine TransferParamsSpitFire(pstruct)
 
     ! -----------------------------------------------------------------------------------
@@ -178,7 +268,7 @@ contains
     type(params_type) :: pstruct         ! Data structure containing all parameters and dimensions
     type(param_type),pointer :: param_p  ! Pointer to one specific parameter
 
-    call SpitFireParamsInit()
+    call SpitFireParamsInit(pstruct)
 
     param_p => pstruct%GetParamFromName("fates_fire_fdi_alpha")
     SF_val_fdi_alpha = param_p%r_data_scalar

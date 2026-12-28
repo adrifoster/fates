@@ -1,0 +1,348 @@
+module test_MossConductance
+  !
+  ! DESCRIPTION:
+  !   Tests the assimilation-driven conductance that moss (non-vascular) PFTs add to the
+  !   stomatal intercept, after Druel et al. (2017):
+  !
+  !     g    = 1.6 * agross * can_press / (ci - co2_cpoint) * fvpd
+  !     fvpd = max(0, x / (1 - x)),   x = a1 - b1 * max(0, VPD)
+  !
+  !   with VPD in kPa, g in umol H2O/m2/s, and g = 0 wherever ci does not exceed
+  !   co2_cpoint. The first group of tests calls LeafBiophysicsMod::MossDruelConductance
+  !   directly. The second calls LeafLayerPhotosynthesis, which must add that term to gs
+  !   for a moss cohort once its carbon solve has finished, whichever way the solve ends,
+  !   and must leave gs alone for a vascular one.
+  !
+  !   The LeafLayerPhotosynthesis cases read c3psn and fnps from the moss parameter file
+  !   through InitMossOverlayGlobals; setUp writes every lb_params scalar the call reads,
+  !   since the file sets none of them.
+  !
+  use FatesConstantsMod,      only : r8 => fates_r8
+  use FatesConstantsMod,      only : ifalse
+  use LeafBiophysicsMod,      only : MossDruelConductance
+  use LeafBiophysicsMod,      only : LeafLayerPhotosynthesis
+  use LeafBiophysicsMod,      only : CiMinMax
+  use LeafBiophysicsMod,      only : CiFunc
+  use LeafBiophysicsMod,      only : lb_params
+  use LeafBiophysicsMod,      only : FvCB1980
+  use PRTParametersMod,       only : prt_params
+  use MossOverlayFixtureMod,  only : InitMossOverlayGlobals
+  use funit
+
+  implicit none
+
+  @TestCase
+  type, extends(TestCase) :: TestMossConductance
+     integer :: moss_pft ! index of the moss column
+   contains
+     procedure :: setUp
+  end type TestMossConductance
+
+  ! Relative tolerance: a few roundings in the order of operations, about four orders of
+  ! magnitude above double-precision machine epsilon
+  real(r8), parameter :: rel_tol = 1.0e-12_r8
+
+  ! ------------------------------------------------------------------------------------
+  ! Inputs to the MossDruelConductance cases. The VPD parameters are not the model
+  ! defaults (0.85 and 0.41), so the tests do not depend on values the host may retune.
+  ! With these, x = a1 - b1*VPD reaches 0 at VPD = a1/b1, about 2.67 kPa.
+  ! ------------------------------------------------------------------------------------
+  real(r8), parameter :: a1_test = 0.8_r8            ! intercept of x [-]
+  real(r8), parameter :: b1_test = 0.3_r8            ! slope of x [1/kPa]
+  real(r8), parameter :: agross_test = 4.0_r8        ! gross assimilation [umol CO2/m2/s]
+  real(r8), parameter :: ci_test = 30.0_r8           ! intracellular CO2 [Pa]
+  real(r8), parameter :: co2_cpoint_test = 4.0_r8    ! CO2 compensation point [Pa]
+  real(r8), parameter :: can_press_test = 90000.0_r8 ! air pressure [Pa]
+
+  ! ------------------------------------------------------------------------------------
+  ! Inputs to the LeafLayerPhotosynthesis cases: a lit C3 leaf layer at 90 kPa. The
+  ! inputs the C3 solve reads all differ from one another, so that passing one in
+  ! another's place would show; kp and gs2, which it does not read, are exempt.
+  ! ------------------------------------------------------------------------------------
+  real(r8), parameter :: par_abs = 200.0_r8          ! absorbed PAR [umol photons/m2 leaf/s]
+  real(r8), parameter :: vcmax = 30.0_r8             ! [umol CO2/m2/s]
+  real(r8), parameter :: jmax = 50.0_r8              ! [umol electrons/m2/s]
+  real(r8), parameter :: kp = 0.0_r8                 ! C4 initial slope; unread on the C3 path
+  ! Stomatal intercept, near Druel et al.'s non-vascular g0 (0.052 mol CO2/m2/s/bar is
+  ! about 83,000 umol H2O/m2/s at 1 bar). It is nonzero, so replacing gs with the moss
+  ! term rather than adding the term to it changes gs.
+  real(r8), parameter :: gs0 = 83000.0_r8            ! [umol H2O/m2/s]
+  ! Stomatal slope below 0.01, at which StomatalCondBallBerry returns gs0 exactly; that is
+  ! what gives the vascular mirror an exact expected gs.
+  real(r8), parameter :: gs1 = 0.0_r8                ! [-]
+  real(r8), parameter :: gs2 = 1.0_r8                ! Medlyn-only btran term; unread here
+  real(r8), parameter :: veg_tempk = 293.15_r8       ! leaf temperature [K]
+  real(r8), parameter :: can_press = 90000.0_r8      ! [Pa]
+  real(r8), parameter :: can_co2_ppress = 36.0_r8    ! [Pa]
+  real(r8), parameter :: can_o2_ppress = 18810.0_r8  ! [Pa]
+  ! Saturation and canopy-air vapor pressures, 1.5 kPa apart. At a1_test and b1_test that
+  ! VPD gives x = 0.35 and fvpd about 0.54: neither 0 nor 1, so dropping the Pa-to-kPa
+  ! conversion (which takes fvpd to 0) and swapping the two pressures (which takes the
+  ! clamped VPD to 0 and fvpd to 4) both change the term.
+  real(r8), parameter :: veg_esat = 2000.0_r8        ! [Pa]
+  real(r8), parameter :: can_vpress = 500.0_r8       ! [Pa]
+  real(r8), parameter :: vpd_kpa = 1.5_r8            ! veg_esat - can_vpress [kPa]
+  ! Leaf boundary-layer conductance, a boundary-layer resistance near 50 s/m
+  real(r8), parameter :: gb = 8.0e5_r8               ! [umol H2O/m2/s]
+  real(r8), parameter :: mm_kco2 = 40.0_r8           ! [Pa]
+  real(r8), parameter :: mm_ko2 = 25000.0_r8         ! [Pa]
+  real(r8), parameter :: co2_cpoint = 4.0_r8         ! [Pa]
+  real(r8), parameter :: lmr = 1.0_r8                ! leaf maintenance respiration [umol CO2/m2/s]
+  ! FatesPlantRespPhotosynthMod's convergence tolerance on ci
+  real(r8), parameter :: ci_tol = 0.5_r8             ! [Pa]
+
+  ! Wetness values for the moss CO2 water film (fwet_moss_film). At the dry one the moss CO2 film factor is
+  ! 0.9**12, about 0.28, and the fixed-point iteration converges within a few steps. At
+  ! the wet one it is 0.5**12, about 2.4e-4, which makes the moss ci prediction so
+  ! sensitive to ci that the fixed-point iteration does not converge in the iterations
+  ! LeafLayerPhotosynthesis allows; and the bracket CiMinMax gives CiBisection, sized
+  ! from gs0, then lies wholly above the moss root, which sits a few Pa above
+  ! co2_cpoint, so CiBisection falls back to its moss bracket.
+  real(r8), parameter :: fwet_moss_dry = 0.1_r8      ! [0-1]
+  real(r8), parameter :: fwet_moss_wet = 0.5_r8      ! [0-1]
+  ! Floor on the moss CO2 film factor: below the wet case's film factor, so that it does
+  ! not bind, and not the model default of 1.0e-6
+  real(r8), parameter :: co2_film_min_test = 1.0e-5_r8 ! [-]
+
+  ! Iteration limit of LeafLayerPhotosynthesis's fixed-point solve. A solve_iter above it
+  ! means the solve ended in CiBisection; at or below it, in the iteration.
+  integer, parameter :: max_fixed_point_iters = 10
+
+  ! Values of LeafBiophysicsMod's private model selectors that these tests choose:
+  ! Ball-Berry conductance, from net assimilation
+  integer, parameter :: ballberry_model = 1
+  integer, parameter :: net_assim_model = 1
+
+contains
+
+  subroutine setUp(this)
+    class(TestMossConductance), intent(inout) :: this
+
+    call InitMossOverlayGlobals()
+
+    this%moss_pft = findloc(prt_params%vascular(:), ifalse, dim=1)
+
+    lb_params%electron_transport_model = FvCB1980
+    lb_params%stomatal_assim_model = net_assim_model
+    lb_params%stomatal_model = ballberry_model
+    lb_params%moss_co2_film_min = co2_film_min_test
+    lb_params%moss_cond_vpd_a1 = a1_test
+    lb_params%moss_cond_vpd_b1 = b1_test
+
+  end subroutine setUp
+
+  ! ======================================================================================
+  ! MossDruelConductance
+  ! ======================================================================================
+
+  @Test
+  subroutine druelCond_vpdBelowCutoff_scaledByFvpd(this)
+    ! MossDruelConductance must scale the assimilation-driven conductance by fvpd when VPD
+    ! is positive and below the point where fvpd reaches zero.
+    !
+    ! At VPD 2 kPa, x = 0.8 - 0.3*2 = 0.2 and fvpd = 0.2/0.8.
+    class(TestMossConductance), intent(inout) :: this
+    real(r8), parameter :: vpd = 2.0_r8 ! [kPa]
+    real(r8), parameter :: expected = 1.6_r8 * 4.0_r8 * 90000.0_r8 / 26.0_r8 * (0.2_r8 / 0.8_r8)
+    real(r8) :: g
+
+    g = MossDruelConductance(agross_test, ci_test, co2_cpoint_test, can_press_test, vpd, a1_test, b1_test)
+
+    @assertEqual(expected, g, tolerance=rel_tol*expected)
+
+  end subroutine druelCond_vpdBelowCutoff_scaledByFvpd
+
+  @Test
+  subroutine druelCond_zeroVpd_fvpdAtMaximum(this)
+    ! MossDruelConductance must give fvpd its largest value, a1/(1-a1), when VPD is zero.
+    !
+    ! At VPD 0, x = a1 = 0.8 and fvpd = 0.8/0.2.
+    class(TestMossConductance), intent(inout) :: this
+    real(r8), parameter :: vpd = 0.0_r8 ! [kPa]
+    real(r8), parameter :: expected = 1.6_r8 * 4.0_r8 * 90000.0_r8 / 26.0_r8 * (0.8_r8 / 0.2_r8)
+    real(r8) :: g
+
+    g = MossDruelConductance(agross_test, ci_test, co2_cpoint_test, can_press_test, vpd, a1_test, b1_test)
+
+    @assertEqual(expected, g, tolerance=rel_tol*expected)
+
+  end subroutine druelCond_zeroVpd_fvpdAtMaximum
+
+  @Test
+  subroutine druelCond_negativeVpd_sameAsZeroVpd(this)
+    ! MossDruelConductance must treat a negative VPD, which the host's unclamped canopy-air
+    ! vapor pressure can produce, as zero.
+    !
+    ! Expects the value of druelCond_zeroVpd_fvpdAtMaximum. Unclamped, VPD -1 kPa would
+    ! give x = 1.1 and x/(1-x) = -11, which the fvpd clamp would turn into 0.
+    class(TestMossConductance), intent(inout) :: this
+    real(r8), parameter :: vpd = -1.0_r8 ! [kPa]
+    real(r8), parameter :: expected = 1.6_r8 * 4.0_r8 * 90000.0_r8 / 26.0_r8 * (0.8_r8 / 0.2_r8)
+    real(r8) :: g
+
+    g = MossDruelConductance(agross_test, ci_test, co2_cpoint_test, can_press_test, vpd, a1_test, b1_test)
+
+    @assertEqual(expected, g, tolerance=rel_tol*expected)
+
+  end subroutine druelCond_negativeVpd_sameAsZeroVpd
+
+  @Test
+  subroutine druelCond_vpdAboveCutoff_zero(this)
+    ! MossDruelConductance must return zero, not a negative conductance, when VPD is high
+    ! enough to make x negative.
+    !
+    ! At VPD 3 kPa, above a1/b1 (about 2.67 kPa), x = -0.1 and x/(1-x) is about -0.09.
+    class(TestMossConductance), intent(inout) :: this
+    real(r8), parameter :: vpd = 3.0_r8 ! [kPa]
+    real(r8) :: g
+
+    g = MossDruelConductance(agross_test, ci_test, co2_cpoint_test, can_press_test, vpd, a1_test, b1_test)
+
+    @assertEqual(0.0_r8, g)
+
+  end subroutine druelCond_vpdAboveCutoff_zero
+
+  @Test
+  subroutine druelCond_ciBelowCompensation_zero(this)
+    ! MossDruelConductance must return zero when ci is below the CO2 compensation point,
+    ! even with positive gross assimilation.
+    !
+    ! The solver's returned ci can sit up to its tolerance away from the ci gross
+    ! assimilation was evaluated at, so ci below co2_cpoint with agross positive can reach
+    ! this function. ci is 3 Pa against a compensation point of 4 Pa, at VPD 2 kPa, where
+    ! fvpd is 0.25; without the guard the quotient would be negative.
+    class(TestMossConductance), intent(inout) :: this
+    real(r8), parameter :: vpd = 2.0_r8     ! [kPa]
+    real(r8), parameter :: ci_below = 3.0_r8 ! [Pa]
+    real(r8) :: g
+
+    g = MossDruelConductance(agross_test, ci_below, co2_cpoint_test, can_press_test, vpd, a1_test, b1_test)
+
+    @assertEqual(0.0_r8, g)
+
+  end subroutine druelCond_ciBelowCompensation_zero
+
+  @Test
+  subroutine druelCond_noAssimAtCompensation_zeroWithoutTrap(this)
+    ! MossDruelConductance must return zero, without a floating-point trap, when there is
+    ! no gross assimilation and ci sits exactly at the compensation point.
+    !
+    ! Without the guard this is 0/0, which this build traps. VPD 2 kPa, as above.
+    class(TestMossConductance), intent(inout) :: this
+    real(r8), parameter :: vpd = 2.0_r8 ! [kPa]
+    real(r8) :: g
+
+    g = MossDruelConductance(0.0_r8, co2_cpoint_test, co2_cpoint_test, can_press_test, vpd, a1_test, b1_test)
+
+    @assertEqual(0.0_r8, g)
+
+  end subroutine druelCond_noAssimAtCompensation_zeroWithoutTrap
+
+  ! ======================================================================================
+  ! LeafLayerPhotosynthesis
+  ! ======================================================================================
+
+  @Test
+  subroutine leafPhoto_mossSolvedByIteration_addsDruelTerm(this)
+    ! LeafLayerPhotosynthesis must return, for moss whose carbon solve ends in the
+    ! fixed-point iteration, the stomatal intercept plus the moss conductance term at the
+    ! solve's gross assimilation and ci.
+    !
+    ! The twin of leafPhoto_mossSolvedByFallback_addsDruelTerm, which differs only in the
+    ! wetness proxy and so in which exit the solve takes; asserting solve_iter here keeps
+    ! this case on the iteration exit. leafPhoto_vascular_gsIsIntercept is this case
+    ! with is_moss false. The term is asserted positive, so that a change of inputs that
+    ! zeroed it through its guard or its VPD clamp would show here rather than quietly
+    ! leaving the gs assertion unable to tell the term from its absence.
+    class(TestMossConductance), intent(inout) :: this
+    real(r8) :: agross, gs, anet, c13disc, ci ! LeafLayerPhotosynthesis outputs
+    integer  :: solve_iter                     ! LeafLayerPhotosynthesis output
+    real(r8) :: term                           ! moss term at the returned agross and ci [umol H2O/m2/s]
+
+    call LeafLayerPhotosynthesis(par_abs=par_abs, ft=this%moss_pft, vcmax=vcmax, jmax=jmax, kp=kp, &
+         gs0=gs0, gs1=gs1, gs2=gs2, veg_tempk=veg_tempk, can_press=can_press, &
+         can_co2_ppress=can_co2_ppress, can_o2_ppress=can_o2_ppress, veg_esat=veg_esat, gb=gb, &
+         can_vpress=can_vpress, mm_kco2=mm_kco2, mm_ko2=mm_ko2, co2_cpoint=co2_cpoint, lmr=lmr, &
+         ci_tol=ci_tol, agross=agross, gs=gs, anet=anet, c13disc=c13disc, ci=ci, &
+         solve_iter=solve_iter, is_moss=.true., fwet_moss_film=fwet_moss_dry)
+
+    term = MossDruelConductance(agross, ci, co2_cpoint, can_press, vpd_kpa, a1_test, b1_test)
+
+    @assertLessThanOrEqual(solve_iter, max_fixed_point_iters, message="solve left the fixed-point iteration")
+    @assertEqual(gs0 + term, gs, tolerance=rel_tol*(gs0 + term))
+    @assertGreaterThan(term, 0.0_r8, message="moss term is not positive at the solve's agross and ci")
+
+  end subroutine leafPhoto_mossSolvedByIteration_addsDruelTerm
+
+  @Test
+  subroutine leafPhoto_mossSolvedByFallback_addsDruelTerm(this)
+    ! LeafLayerPhotosynthesis must return, for moss wet enough that its carbon solve ends
+    ! in CiBisection's moss fallback bracket, the stomatal intercept plus the moss
+    ! conductance term at the solve's gross assimilation and ci.
+    !
+    ! The twin of leafPhoto_mossSolvedByIteration_addsDruelTerm, differing only in the
+    ! wetness proxy (fwet_moss_wet rather than fwet_moss_dry). The first two assertions pin
+    ! the route: solve_iter above the iteration limit says the solve went to CiBisection,
+    ! and residuals of one sign at both ends of CiMinMax's bracket, computed with the same
+    ! inputs, say CiBisection's first bracket failed and its fallback was used. The term
+    ! is asserted positive for the reason given in the twin.
+    class(TestMossConductance), intent(inout) :: this
+    real(r8) :: agross, gs, anet, c13disc, ci ! LeafLayerPhotosynthesis outputs
+    integer  :: solve_iter                     ! LeafLayerPhotosynthesis output
+    real(r8) :: term                           ! moss term at the returned agross and ci [umol H2O/m2/s]
+    real(r8) :: ci_low_cond, ci_high_cond      ! CiMinMax's ends, at minimum and maximum conductance [Pa]
+    real(r8) :: fval_low_cond, fval_high_cond  ! moss ci residual at each end [Pa]
+    real(r8) :: anet_end, agross_end, gs_end   ! CiFunc outputs at an end; unused
+
+    call LeafLayerPhotosynthesis(par_abs=par_abs, ft=this%moss_pft, vcmax=vcmax, jmax=jmax, kp=kp, &
+         gs0=gs0, gs1=gs1, gs2=gs2, veg_tempk=veg_tempk, can_press=can_press, &
+         can_co2_ppress=can_co2_ppress, can_o2_ppress=can_o2_ppress, veg_esat=veg_esat, gb=gb, &
+         can_vpress=can_vpress, mm_kco2=mm_kco2, mm_ko2=mm_ko2, co2_cpoint=co2_cpoint, lmr=lmr, &
+         ci_tol=ci_tol, agross=agross, gs=gs, anet=anet, c13disc=c13disc, ci=ci, &
+         solve_iter=solve_iter, is_moss=.true., fwet_moss_film=fwet_moss_wet)
+
+    call CiMinMax(this%moss_pft, vcmax, jmax, kp, co2_cpoint, mm_kco2, mm_ko2, &
+         can_co2_ppress, can_o2_ppress, can_press, lmr, par_abs, gb, gs0, ci_low_cond, ci_high_cond)
+    call CiFunc(ci_high_cond, this%moss_pft, vcmax, jmax, kp, co2_cpoint, mm_kco2, mm_ko2, &
+         can_co2_ppress, can_o2_ppress, can_press, can_vpress, lmr, par_abs, gb, veg_tempk, veg_esat, &
+         gs0, gs1, gs2, anet_end, agross_end, gs_end, fval_high_cond, .true., fwet_moss_wet)
+    call CiFunc(ci_low_cond, this%moss_pft, vcmax, jmax, kp, co2_cpoint, mm_kco2, mm_ko2, &
+         can_co2_ppress, can_o2_ppress, can_press, can_vpress, lmr, par_abs, gb, veg_tempk, veg_esat, &
+         gs0, gs1, gs2, anet_end, agross_end, gs_end, fval_low_cond, .true., fwet_moss_wet)
+
+    term = MossDruelConductance(agross, ci, co2_cpoint, can_press, vpd_kpa, a1_test, b1_test)
+
+    @assertGreaterThan(solve_iter, max_fixed_point_iters, message="solve did not reach CiBisection")
+    @assertGreaterThan(fval_low_cond*fval_high_cond, 0.0_r8, message="CiMinMax's bracket encloses the root")
+    @assertEqual(gs0 + term, gs, tolerance=rel_tol*(gs0 + term))
+    @assertGreaterThan(term, 0.0_r8, message="moss term is not positive at the solve's agross and ci")
+
+  end subroutine leafPhoto_mossSolvedByFallback_addsDruelTerm
+
+  @Test
+  subroutine leafPhoto_vascular_gsIsIntercept(this)
+    ! LeafLayerPhotosynthesis must not add the moss conductance term for a vascular
+    ! cohort: with a Ball-Berry slope too small to act, gs must equal the intercept.
+    !
+    ! The mirror of leafPhoto_mossSolvedByIteration_addsDruelTerm: the same inputs with
+    ! is_moss false. Its gross assimilation is asserted positive and its ci above the
+    ! compensation point, so that the moss term at this solve's own agross and ci would be
+    ! positive (fvpd is about 0.54 at these inputs) and adding it here would move gs.
+    class(TestMossConductance), intent(inout) :: this
+    real(r8) :: agross, gs, anet, c13disc, ci ! LeafLayerPhotosynthesis outputs
+    integer  :: solve_iter                     ! LeafLayerPhotosynthesis output
+
+    call LeafLayerPhotosynthesis(par_abs=par_abs, ft=this%moss_pft, vcmax=vcmax, jmax=jmax, kp=kp, &
+         gs0=gs0, gs1=gs1, gs2=gs2, veg_tempk=veg_tempk, can_press=can_press, &
+         can_co2_ppress=can_co2_ppress, can_o2_ppress=can_o2_ppress, veg_esat=veg_esat, gb=gb, &
+         can_vpress=can_vpress, mm_kco2=mm_kco2, mm_ko2=mm_ko2, co2_cpoint=co2_cpoint, lmr=lmr, &
+         ci_tol=ci_tol, agross=agross, gs=gs, anet=anet, c13disc=c13disc, ci=ci, &
+         solve_iter=solve_iter, is_moss=.false., fwet_moss_film=fwet_moss_dry)
+
+    @assertGreaterThan(agross, 0.0_r8, message="vascular gross assimilation is not positive")
+    @assertGreaterThan(ci, co2_cpoint, message="vascular ci is not above the compensation point")
+    @assertEqual(gs0, gs, tolerance=rel_tol*gs0)
+
+  end subroutine leafPhoto_vascular_gsIsIntercept
+
+end module test_MossConductance

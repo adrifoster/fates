@@ -178,6 +178,11 @@ integer, parameter, public :: isemi_stress_decid = 4 ! Flag that indicates that 
   ! error tolerance of 1 microgram.
   real(fates_r8), parameter, public :: calloc_abs_error = 1.0e-9_fates_r8
 
+  ! Smallest leaf carbon [kgC] a moss cohort keeps when its leaf is drawn on to pay a
+  ! carbon deficit. It sits below the 1e-10 kgC leaf + sapwood + fine-root threshold
+  ! under which a cohort is terminated.
+  real(fates_r8), parameter, public :: moss_leaf_floor = 1.0e-11_fates_r8
+
   ! area tolerance checks
   real(fates_r8), parameter, public :: area_error_1     = 1.0e-16_fates_r8 ! error tolerance for area checks (canopy, patch)
   real(fates_r8), parameter, public :: area_error_2     = 1.0e-12_fates_r8 ! error tolerance for tree lai checks

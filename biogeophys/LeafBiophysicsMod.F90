@@ -64,6 +64,13 @@ module LeafBiophysicsMod
   public :: CiMinMax
   public :: CiFunc
   public :: CiBisection
+
+  ! Public so that a unit test can assert against it: restating the water-film
+  ! relation in the test would let the two drift apart silently.
+  public :: MossCO2FilmFactor
+
+  ! Public so that a unit test can call it directly with chosen inputs.
+  public :: MossDruelConductance
   
   character(len=*), parameter, private :: sourcefile = &
        __FILE__
@@ -104,6 +111,13 @@ module LeafBiophysicsMod
   ! Constants used to define conductance models
   integer, parameter :: medlyn_model = 2
   integer, parameter :: ballberry_model = 1
+
+  ! Constants shaping the moss (non-vascular) water-film resistance to CO2 diffusion,
+  ! after Porada et al. (2013). They are the interior shape of that relation and are
+  ! deliberately NOT settable by the host; only the outer floor
+  ! (lb_params%moss_co2_film_min) is.
+  integer,  parameter :: co2_film_exponent = 12          ! exponent on the dry (film-free) fraction
+  real(r8), parameter :: co2_film_dryfrac_min = 0.1_r8   ! floor on the dry fraction, pre-exponent
 
   ! Alternatively, Gross Assimilation can be used to estimate
   ! leaf co2 partial pressure and therefore conductance. The default
@@ -213,6 +227,38 @@ module LeafBiophysicsMod
      integer              :: electron_transport_model             ! index for electron transport model
                                                                   ! 1: Farquhar von Caemmerer and Berry (FvCB 1980)
                                                                   ! 2: Johnson and Berry (2021)
+     real(r8)             :: moss_co2_film_min                    ! Floor on the moss water-film factor that scales
+                                                                  ! boundary-layer CO2 diffusion (see CiFunc). From the
+                                                                  ! host. It lives here, rather
+                                                                  ! than being read from
+                                                                  ! FatesInterfaceTypesMod as hlm_moss_co2_film_min,
+                                                                  ! for the same reason stomatal_model and
+                                                                  ! electron_transport_model do: this module is built
+                                                                  ! standalone by
+                                                                  ! functional_unit_testing/leaf_biophys, against only
+                                                                  ! FatesConstantsMod, FatesUtilsMod and the shr/
+                                                                  ! FatesGlobals stubs in WrapShrMod.F90. A
+                                                                  ! use-association on FatesInterfaceTypesMod would
+                                                                  ! break that build. Only read on the moss path, so
+                                                                  ! the standalone harness never touches it.
+     ! a1 and b1 below shape the VPD factor of Druel et al.'s (2017) non-vascular conductance
+     ! (their Eq. 2; see MossDruelConductance). The host's defaults are a1 = 0.85, ORCHIDEE's
+     ! default, and b1 = 0.41 kPa-1, the value in Druel et al.'s (2017) Table 2 and in a run configuration from that
+     ! work that A. Druel shared, probably slightly later than the paper's (personal communication, 2026).
+     ! In their account, their optimization
+     ! raised both g0 and b1, the larger b1 lowering fvpd and so VPD's influence on
+     ! conductance. What Eq. 2 does: fvpd at zero VPD is a1/(1-a1) whatever b1 is, and a
+     ! larger b1 makes fvpd fall further as VPD rises, reaching 0 at VPD = a1/b1. Where total
+     ! moss conductance responds little to VPD, that comes from the large g0 (the stomatal
+     ! intercept), not from this term.
+     real(r8)             :: moss_cond_vpd_a1                     ! Moss VPD response of the assimilation-driven
+                                                                  ! conductance (see MossDruelConductance): intercept a1
+                                                                  ! of x = a1 - b1*VPD, where fvpd = x/(1-x) [-]. From
+                                                                  ! the host, for the same reason as moss_co2_film_min.
+     real(r8)             :: moss_cond_vpd_b1                     ! Moss VPD response of the assimilation-driven
+                                                                  ! conductance (see MossDruelConductance): slope b1
+                                                                  ! of x = a1 - b1*VPD, with VPD in kPa [1/kPa]. From
+                                                                  ! the host, for the same reason as moss_co2_film_min.
      integer,allocatable :: stomatal_btran_model(:)               ! index for how btran effects conductance
                                                                   ! 0: btran does not scale the stomatal slope or intercept
                                                                   ! 1: btran scales the stomatal intercept only
@@ -898,13 +944,143 @@ contains
   
   ! =======================================================================================
 
+  function MossCO2FilmFactor(fwet_moss_film) result(co2_film_factor)
+
+    ! -----------------------------------------------------------------------------------
+    ! Thins the CO2 supply reaching a moss (non-vascular) thallus, by shrinking its
+    ! effective boundary-layer conductance as the surface water film thickens. Returns a
+    ! fraction in (0,1]: 1 for bone-dry moss, falling steeply as the moss wets. Here gb is
+    ! the leaf boundary-layer conductance to H2O [umol/m2/s], and this factor multiplies it
+    ! wherever moss CO2 supply is computed.
+    !
+    ! PROVENANCE: harvested from the NVP branch's implementation, not written from the
+    ! literature. The relation is Porada et al. (2013)-based, and the exponent (12) and
+    ! both clamp values (0.1 and 1e-6) are as NVP coded them. Two things here are ours:
+    ! NVP hardcoded the outer floor as a literal, and we expose it to the host as a
+    ! setting; and this routine factors the expression out of CiFunc so its two uses
+    ! cannot drift apart. Other divergences from NVP in the moss path are named at their
+    ! own sites.
+    !
+    ! Used by CiFunc (the moss ci residual) and by CiBisection (sizing the wide fallback
+    ! bracket).
+    !
+    ! WHICH CLAMP DOES WHAT, at the default outer floor of 1e-6:
+    !
+    !   - The OUTER floor (lb_params%moss_co2_film_min) is the operative one at every
+    !     setting the host permits, because it is validated as > 0.
+    !     (1-fwet)**12 drops below 1e-6 once fwet exceeds about 0.684 (1 - 10**-0.5), so
+    !     from roughly two-thirds saturation upward the factor sits on this floor. It does
+    !     not wait for saturation to engage.
+    !
+    !   - The INNER floor (co2_film_dryfrac_min = 0.1) never binds at the default, because
+    !     0.1**12 = 1e-12 is far below the outer floor. It is NOT a division-by-zero guard
+    !     -- at any permitted setting the outer floor already precludes that. What it
+    !     actually does is bound the power term below at 1e-12, so if the outer floor is
+    !     set BELOW 1e-12 this clamp silently raises the effective floor back to 1e-12 for
+    !     fwet > 0.9, overriding that setting in the wettest tenth of the range. That is
+    !     the only regime in which it has any effect at all.
+    !
+    ! Either clamp on its own would keep the result strictly positive; which one does the
+    ! work depends on the setting, and at the default it is the outer one.
+    !
+    ! This factor caps NET assimilation, not gross: it is net assimilation that crosses
+    ! the boundary layer in the moss ci residual in CiFunc. Where the factor is small, net
+    ! uptake is driven toward zero and gross assimilation settles back toward leaf
+    ! maintenance respiration. Wet moss therefore stalls -- neither gaining nor losing leaf
+    ! carbon, and contributing nothing to NPP -- rather than running its leaf carbon down.
+    !
+    ! Because the dry fraction is raised to a large power, this supply cap collapses with
+    ! wetness far faster than the separate moss wetness scaler on photosynthetic capacity
+    ! climbs to its plateau. The two do not read the same wetness, though. The scaler reads
+    ! the liquid proxy, the wetter of the top soil layer's liquid saturation and the
+    ! canopy's liquid water as a fraction of its capacity; this factor reads the canopy's water alone, liquid or snow,
+    ! as a fraction of capacity, which the caller takes from MossFilmWetness. So the combined moss response is not
+    ! one curve in one wetness: a wet top soil layer under a dry moss canopy can lift
+    ! capacity toward the scaler's plateau with the film still thin, while a wet canopy
+    ! thickens the film whatever the soil holds.
+    ! -----------------------------------------------------------------------------------
+
+    real(r8), intent(in) :: fwet_moss_film   ! moss wetness setting the CO2 water film [0-1]
+    real(r8)             :: co2_film_factor  ! scaling on boundary layer conductance [0-1]
+
+    co2_film_factor = max( max(1.0_r8 - fwet_moss_film, co2_film_dryfrac_min)**co2_film_exponent, &
+         lb_params%moss_co2_film_min )
+
+  end function MossCO2FilmFactor
+
+  ! =======================================================================================
+
+  pure function MossDruelConductance(agross, ci, co2_cpoint, can_press, vpd_kpa, a1, b1) result(g)
+
+    ! -----------------------------------------------------------------------------------
+    ! Assimilation-driven conductance to H2O of a moss (non-vascular) thallus, after
+    ! Druel et al. (2017, GMD 10, 4693-4722) and ORCHIDEE: the term of their non-vascular
+    ! conductance that is added to the stomatal intercept. [umol H2O/m2/s]
+    !
+    !   g    = 1.6 * agross * can_press / (ci - co2_cpoint) * fvpd
+    !   fvpd = max(0, x / (1 - x)),   x = a1 - b1 * max(0, vpd_kpa)
+    !
+    ! agross / (ci - co2_cpoint) is a conductance to CO2 in partial-pressure units [umol CO2/m2/s/Pa];
+    ! multiplying by can_press makes it a molar conductance to CO2, and 1.6 (the H2O/CO2
+    ! diffusivity ratio in the stomatal airspace) converts it to H2O, the units of the
+    ! stomatal intercept. g is 0 wherever ci does not exceed co2_cpoint, and a negative
+    ! VPD is treated as 0.
+    ! -----------------------------------------------------------------------------------
+
+    real(r8), intent(in) :: agross      ! gross assimilation [umol CO2/m2/s]
+    real(r8), intent(in) :: ci          ! intracellular leaf CO2 partial pressure [Pa]
+    real(r8), intent(in) :: co2_cpoint  ! CO2 compensation point [Pa]
+    real(r8), intent(in) :: can_press   ! air pressure within the canopy [Pa]
+    real(r8), intent(in) :: vpd_kpa     ! leaf-to-canopy-air vapor pressure deficit [kPa]
+    real(r8), intent(in) :: a1          ! intercept of x's linear dependence on VPD [-]
+    real(r8), intent(in) :: b1          ! slope of x's linear dependence on VPD [1/kPa]
+    real(r8)             :: g           ! moss conductance to H2O [umol H2O/m2/s]
+
+    real(r8) :: x     ! linear VPD response, a1 - b1*VPD [-]
+    real(r8) :: fvpd  ! VPD factor [-]
+
+    ! The ci passed in is the solver's last prediction, which can sit up to the solver's
+    ! ci tolerance away from the ci agross was evaluated at, so ci can be at or below
+    ! co2_cpoint while agross is positive. The term is 0 there rather than negative or
+    ! infinite. This also covers agross = 0 at ci = co2_cpoint.
+    g = 0._r8
+    if ( ci - co2_cpoint <= 0._r8 ) return
+
+    ! The host's canopy-air vapor pressure is not capped at saturation, so VPD can be
+    ! negative; it is clamped at 0, which, with the host's requirement b1 >= 0, keeps x at or below a1. The host requires a1 < 1,
+    ! so 1 - x is positive.
+    x = a1 - b1 * max(0._r8, vpd_kpa)
+
+    ! x, and so x/(1-x), turns negative once VPD exceeds a1/b1; clamp fvpd at 0 there.
+    ! Druel's ORCHIDEE apparently didn't have this even though it was apparently a risk
+    fvpd = max(0._r8, x / (1._r8 - x))
+
+    g = h2o_co2_stoma_diffuse_ratio * agross * can_press / (ci - co2_cpoint) * fvpd
+
+  end function MossDruelConductance
+
+  ! =======================================================================================
+
   subroutine CiFunc(ci, &
        ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
        can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
        gs0, gs1, gs2, &
-       anet,agross,gs,fval)
+       anet,agross,gs,fval,is_moss,fwet_moss_film)
 
     ! -----------------------------------------------------------------------------------
+    ! *** THE PHYSICS HERE IS SELECTED BY THE LOGICAL is_moss ***
+    ! is_moss true means "this is a moss (non-vascular) cohort" and selects a
+    ! stomata-free CO2 pathway instead of the stomatal-conductance solve. When it is false
+    ! the cohort is vascular and takes the ordinary path. fwet_moss_film is used only when
+    ! is_moss is true.
+    !
+    ! This module is kept free of any notion of which PFT is moss -- it has no access to
+    ! prt_params -- and it should stay that way. Moss-ness is decided once, by the caller
+    ! in FatesPlantRespPhotosynthMod, and that decision arrives here as is_moss. Do not
+    ! add a PFT-based moss test here, and do not pass is_moss true for a vascular PFT:
+    ! either would silently change vascular photosynthesis.
+    ! -----------------------------------------------------------------------------------
+    !
     ! DESCRIPTION:
     ! The photosynthesis solver must solve 3 equations simultaneously,
     ! Anet, Stomatal Conductance and the update to Ci.  To solve this,
@@ -948,7 +1124,13 @@ contains
     real(r8), intent(out) :: agross         ! gross leaf photosynthesis (umol CO2/m**2/s)
     real(r8), intent(out) :: gs             ! stomatal conductance (umol h2o/m2/s)
     real(r8), intent(out) :: fval           ! ci_input - ci_updated  (Pa)
+    logical, intent(in) :: is_moss  ! true for a moss (non-vascular) cohort
+    ! fwet_moss_film is the moss wetness that sets the CO2 water film, used only when is_moss is true.
+    ! is_moss selects the CO2 pathway below. See the banner at the top of this routine.
+    real(r8), intent(in) :: fwet_moss_film  ! moss wetness setting the CO2 water film [0-1]
+
     
+    real(r8) :: co2_film_factor   ! moss water-film scaling of boundary layer CO2 diffusion [0-1]
     !real(r8) :: veg_esat          ! Saturation vapor pressure at leaf-surface [Pa]
     real(r8) :: veg_qs            ! DUMMY, specific humidity at leaf-surface [kg/kg]
     real(r8) :: a_gs              ! The assimilation (a) for calculating conductance (gs)
@@ -1060,7 +1242,16 @@ contains
     ! Determine saturation vapor pressure at the leaf surface, from temp and atm-pressure
     !call QSat(veg_tempk, can_press, veg_qs, veg_esat)
     
-    if ( lb_params%stomatal_model == medlyn_model ) then
+    if ( is_moss ) then
+       ! Moss has no stomata, so there is no stomatal solve. gs is reported as the
+       ! stomatal intercept (gs0), which LeafLayerBiophysicalRates floors at
+       ! gsmin0 (the conductance reciprocal of rsmax0) when the stomatal intercept
+       ! parameter or btran is zero. That keeps the host's rssun/rssha finite.
+       ! gs plays no part in the moss ci prediction below, so veg_esat and can_vpress do
+       ! not enter the moss carbon solve. LeafLayerPhotosynthesis reads them for moss only
+       ! after the solve, to add the moss assimilation-driven conductance to gs.
+       gs = gs0
+    else if ( lb_params%stomatal_model == medlyn_model ) then
        call StomatalCondMedlyn(anet,veg_esat,can_vpress,gs0,gs1,gs2, &
             leaf_co2_ppress,can_press,gb,gs)
     else
@@ -1073,8 +1264,31 @@ contains
     ! (h2o_co2_bl_diffuse_ratio/gb + h2o_co2_stoma_diffuse_ratio/gs_out)
     
     ! fval = ci_input - ci_predicted
-    fval = ci - (can_co2_ppress - anet * can_press * &
-         (h2o_co2_bl_diffuse_ratio*gs + h2o_co2_stoma_diffuse_ratio*gb)/(gb*gs))
+    if ( is_moss ) then
+
+       ! Moss ci prediction: CO2 crosses the leaf boundary layer only (no stomatal
+       ! resistance term), with the boundary layer conductance scaled down by a water
+       ! film that thickens as the moss wets. MossCO2FilmFactor cannot return zero, so
+       ! gb*co2_film_factor is safe to divide by.
+       !
+       ! PROVENANCE: this residual, and the gs = gs0 above, are harvested from the NVP
+       ! branch's stomata-free path, not written from a paper. One divergence in this
+       ! routine's neighbourhood: the moss bisection bracket in CiBisection is widened
+       ! (NVP kept the vascular 2000 Pa upper end, which does not always bracket the moss
+       ! root). See MossCO2FilmFactor for the water-film relation's provenance, and the
+       ! caller for the capacity and respiration scalers.
+       !
+       ! Note that leaf_co2_ppress, computed above, is NOT valid on this path: it uses the
+       ! unscaled gb and is only consumed by the two stomatal routines. Do not reach for
+       ! it here.
+       co2_film_factor = MossCO2FilmFactor(fwet_moss_film)
+
+       fval = ci - (can_co2_ppress - anet * can_press * h2o_co2_bl_diffuse_ratio / &
+            (gb * co2_film_factor))
+    else
+       fval = ci - (can_co2_ppress - anet * can_press * &
+            (h2o_co2_bl_diffuse_ratio*gs + h2o_co2_stoma_diffuse_ratio*gb)/(gb*gs))
+    end if
 
   end subroutine CiFunc
 
@@ -1083,13 +1297,21 @@ contains
   subroutine CiBisection(ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
        can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
        gs0,gs1,gs2,ci_tol, &
-       anet,agross,gs,ci,solve_iter)
+       anet,agross,gs,ci,solve_iter,is_moss,fwet_moss_film)
 
     ! -----------------------------------------------------------------------------------
     !
     ! Co-solve for photosynthesis and stomatal conductance via a bisectional search for
     ! intracellular CO2. This is an inefficient yet robust search method that we resort
     ! to if the recursive solver cannot find an answer within its convergence criteria.
+    !
+    ! *** ONE BRANCH HERE IS SELECTED BY THE LOGICAL is_moss ***
+    ! This routine forwards is_moss and fwet_moss_film unchanged to every CiFunc call, where
+    ! is_moss true selects the moss (stomata-free) CO2 pathway. It also has one moss
+    ! branch of its own, sizing the wide fallback bracket -- see it below. A vascular
+    ! cohort has is_moss false and so takes neither, which is what keeps vascular
+    ! bisection unchanged. fwet_moss_film is used only when is_moss is true. See the banner
+    ! on CiFunc.
     ! -----------------------------------------------------------------------------------
     
     integer, intent(in)    :: ft             ! plant functional type index
@@ -1115,6 +1337,11 @@ contains
     real(r8), intent(out)  :: gs             ! stomatal conductance (umol h2o/m2/s)
     real(r8), intent(out)  :: ci             ! Input (trial) intracellular leaf CO2 (Pa)
     integer, intent(inout) :: solve_iter     ! number of bisections required
+    logical, intent(in) :: is_moss  ! true for a moss (non-vascular) cohort
+    ! fwet_moss_film is the moss wetness that sets the CO2 water film, used only when is_moss is true.
+    ! Both are forwarded verbatim to CiFunc, where is_moss selects the CO2 pathway. See the
+    ! banner above.
+    real(r8), intent(in) :: fwet_moss_film  ! moss wetness setting the CO2 water film [0-1]
 
     ! With bisection, we need to keep track of three different ci values at any given time
     ! The high, the low and the bisection.
@@ -1139,13 +1366,13 @@ contains
          ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
          can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
          gs0,gs1,gs2, &
-         anet,agross,gs,fval_h)
+         anet,agross,gs,fval_h,is_moss,fwet_moss_film)
     
     call CiFunc(ci_l, &
          ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
          can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
          gs0,gs1,gs2, &
-         anet,agross,gs,fval_l)
+         anet,agross,gs,fval_l,is_moss,fwet_moss_film)
 
     ! It is necessary that our starting points are on opposite sides of the root
     if( nint(fval_h/abs(fval_h)) .eq. nint(fval_l/abs(fval_l)) ) then
@@ -1157,14 +1384,51 @@ contains
             ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
             can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
             gs0,gs1,gs2, &
-            anet,agross,gs,fval_h)
+            anet,agross,gs,fval_h,is_moss,fwet_moss_film)
 
-       ci_l = 2000._r8
+       ! The 2000 Pa upper end is a vascular-scale number that predates any stomata-free
+       ! PFT, and it does not always enclose the moss solution, so moss gets its own bound.
+       !
+       ! Why the ci range CiMinMax computed can fail to contain the moss solution:
+       ! CiMinMax sizes that range from the stomatal
+       ! resistance, and moss has no stomatal resistance -- its CO2 path is the boundary
+       ! layer alone, thinned by the water film. The moss resistance is always above the
+       ! low end of that range, but the high end's stomatal part, 1.6/gs0, is small, because a
+       ! moss PFT's stomatal intercept is large (Druel et al.'s non-vascular g0, scaled by
+       ! btran). The moss resistance exceeds the high end, so the first bisection fails and
+       ! we land here, whenever the film factor (MossCO2FilmFactor) is below
+       ! 1/(1.25 + 1.25*(1.6/1.4)*gb/gs0). At an intercept of 83,000 umol/m2/s that is
+       ! 1/(1.25 + 1.72e-5*gb/btran): about 0.07 at btran 1 and a boundary-layer
+       ! resistance near 50 s/m, and lower at lower btran or lower boundary-layer
+       ! resistance.
+       !
+       ! This second-chance block is upstream FATES and predates any stomata-free PFT --
+       ! it exists because CiMinMax's bracket can fail for vascular PFTs too. All this
+       ! change does is make its ci_l endpoint moss-aware. (Note ci_l is the HIGH-ci end
+       ! despite the name: l and h here refer to conductance, not to ci.)
+       !
+       ! The bound below encloses the moss solution for any inputs, not merely usually,
+       ! and neither it nor the moss residual reads gs0, so a large intercept does not
+       ! affect it.
+       ! The moss ci prediction is largest when gross assimilation is zero, and gross
+       ! assimilation is never negative on the C3 path moss uses -- see the numerator
+       ! clamps in AgrossRubiscoC3 and AgrossRuBPC3 -- so that largest value bounds it,
+       ! and the 1.25 factor puts the endpoint clear of the bound. The low end, ci_h,
+       ! needs no change and holds for the same reason from the other side.
+       !
+       ! Cost: starting from a wider upper end costs a few extra halvings. Even a
+       ! deliberately adverse case finishes well inside max_iters.
+       if ( is_moss ) then
+          ci_l = max(2000._r8, 1.25_r8*(can_co2_ppress + lmr*can_press* &
+               h2o_co2_bl_diffuse_ratio/(gb*MossCO2FilmFactor(fwet_moss_film))))
+       else
+          ci_l = 2000._r8
+       end if
        call CiFunc(ci_l, &
          ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
          can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk, veg_esat, &
          gs0,gs1,gs2, &
-         anet,agross,gs,fval_l)
+         anet,agross,gs,fval_l,is_moss,fwet_moss_film)
        
        ! It is necessary that our starting points are on opposite sides of the root
        if( nint(fval_h/abs(fval_h)) .eq. nint(fval_l/abs(fval_l)) ) then
@@ -1193,7 +1457,7 @@ contains
             ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
             can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
             gs0,gs1,gs2, &
-            anet,agross,gs,fval_b)
+            anet,agross,gs,fval_b,is_moss,fwet_moss_film)
 
        if(abs(fval_b)<ci_tol) then
           !loop_continue = .false.
@@ -1255,7 +1519,9 @@ contains
        anet,              &  ! out
        c13disc,           &  ! out
        ci,                &  ! out
-       solve_iter)           ! out
+       solve_iter,        &  ! out
+       is_moss,           &  ! in (true selects the moss CO2 pathway)
+       fwet_moss_film)       ! in (moss wetness setting the CO2 water film; used only when is_moss)
 
 
     ! ------------------------------------------------------------------------------------
@@ -1265,6 +1531,15 @@ contains
     ! leaf-sublayer, many of the arguments are specific to that "leaf sub layer"
     ! (LSL), those variables are given a dimension tag "_lsl"
     ! Other arguments or variables may be indicative of scales broader than the LSL.
+    !
+    ! *** THE PHYSICS HERE IS SELECTED BY THE LOGICAL is_moss ***
+    ! This routine forwards is_moss and fwet_moss_film to
+    ! CiFunc and CiBisection, where is_moss true selects the moss (stomata-free) CO2
+    ! pathway. Only the caller in FatesPlantRespPhotosynthMod decides moss-ness; it passes
+    ! is_moss true for a non-vascular PFT, with the patch's moss film wetness (MossFilmWetness)
+    ! in fwet_moss_film, which is used only then. See the banner on CiFunc.
+    ! It also has one moss branch of its own, after the solve, which adds the moss
+    ! assimilation-driven conductance (MossDruelConductance) to gs -- see it below.
     ! ------------------------------------------------------------------------------------
 
     ! Arguments
@@ -1296,6 +1571,11 @@ contains
     real(r8), intent(out) :: c13disc          ! carbon 13 in newly assimilated carbon
     real(r8), intent(out) :: ci               ! intracellular leaf CO2 (Pa)
     integer,  intent(out) :: solve_iter       ! Number of iterations required for the solve
+    logical,  intent(in) :: is_moss           ! true for a moss (non-vascular) cohort
+    ! fwet_moss_film is the moss wetness that sets the CO2 water film, used only when is_moss is true.
+    ! Both are forwarded to CiFunc/CiBisection, where is_moss selects the CO2 pathway. See
+    ! the banner above.
+    real(r8), intent(in) :: fwet_moss_film  ! moss wetness setting the CO2 water film [0-1]
     
     ! Important Note on the gas pressures as input arguments.  This photosynthesis scheme will iteratively
     ! solve for the co2 partial pressure at the leaf surface (ie in the stomata). The reference
@@ -1368,7 +1648,7 @@ contains
                ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
                can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
                gs0,gs1,gs2, &
-               anet,agross,gs,fval)
+               anet,agross,gs,fval,is_moss,fwet_moss_film)
           
           ! fval = ci_input - ci_predicted
           ! ci_predicted = ci_input - fval
@@ -1391,13 +1671,25 @@ contains
                ft,vcmax,jmax,kp,co2_cpoint,mm_kco2,mm_ko2, &
                can_co2_ppress,can_o2_ppress,can_press,can_vpress,lmr,par_abs,gb,veg_tempk,veg_esat, &
                gs0,gs1,gs2,ci_tol, &
-               anet,agross,gs,ci,solve_iter)
+               anet,agross,gs,ci,solve_iter,is_moss,fwet_moss_film)
           loop_continue = .false.
           exit iter_loop
        end if
        
     end do iter_loop
 
+    ! Moss: add the assimilation-driven conductance to the stomatal intercept. On the moss
+    ! path CiFunc sets gs = gs0, so gs is the intercept here whichever way the solve ended.
+    ! The term is evaluated after the carbon solve, and the moss ci residual does not read
+    ! gs, so within this solve the term sets water loss without feeding back on carbon
+    ! uptake (it can still reach moss carbon through the host, via leaf temperature and
+    ! soil water). It is not scaled by btran: agross already carries the moss wetness
+    ! scaler on photosynthetic capacity. VPD is passed in kPa, unclamped; the function
+    ! clamps it at 0.
+    if ( is_moss ) then
+       gs = gs + MossDruelConductance(agross, ci, co2_cpoint, can_press, &
+            (veg_esat - can_vpress) * 1.e-3_r8, lb_params%moss_cond_vpd_a1, lb_params%moss_cond_vpd_b1)
+    end if
     
     ! $\Delta ^{13} C = \alpha_s + (b - \alpha_s) \cdot \frac{C_i}{C_a}$
     ! just hard code b and \alpha_s for now, might move to parameter set in future
@@ -1833,6 +2125,7 @@ contains
        t_growth,   &
        t_home,     &
        btran, &
+       moss_wetness_scaler, &
        vcmax, &
        jmax, &
        kp, &
@@ -1870,6 +2163,10 @@ contains
     real(r8), intent(in) :: t_growth                  ! T_growth (short-term running mean temperature) (K)
     real(r8), intent(in) :: t_home                    ! T_home (long-term running mean temperature) (K)
     real(r8), intent(in) :: btran                     ! transpiration wetness factor (0 to 1)
+    real(r8), intent(in) :: moss_wetness_scaler       ! moss wetness limitation on photosynthetic
+                                                      ! capacity (0 to 1); 1 for vascular PFTs, which
+                                                      ! makes it an exact no-op for them -- see where
+                                                      ! it is applied below
     real(r8), intent(out) :: vcmax                    ! maximum rate of carboxylation (umol co2/m**2/s)
     real(r8), intent(out) :: jmax                     ! maximum electron transport rate
                                                       ! (umol electrons/m**2/s)
@@ -1991,6 +2288,29 @@ contains
        jmax = max(min_jmax_frac*jmax25top_ft,jmax)
        
     end if
+
+    ! Moss wetness limitation on photosynthetic capacity. Harvested from the NVP branch,
+    ! which scales vcmax by min(1, fwet/threshold); see the caller for the threshold and
+    ! for the three ways this project diverges from NVP.
+    !
+    ! ORDERING IS THE CONSTRAINT HERE: this must come AFTER the do_mincap_vcjmax floor
+    ! above, not before it. A dry-moss scaler has to be able to drive capacity towards
+    ! zero, and the floor would clamp it back up to min_vcmax_frac*vcmax25top_ft. That
+    ! flag is .false. today, so the two orderings are numerically identical right now --
+    ! but the requirement must not depend on that.
+    !
+    ! No branch guards this, and none is needed: vascular callers pass exactly 1.0_r8, and
+    ! multiplication by 1.0 is the identity in IEEE-754 for every finite value and also
+    ! preserves NaN and Inf, so the vascular path is bit-for-bit unchanged. (Checkable
+    ! claim: IEEE-754 multiplication is exact whenever the true product is representable,
+    ! and x*1 is always representable as x.)
+    !
+    ! jmax is deliberately NOT scaled -- again following NVP. The consequence is worth
+    ! knowing rather than re-deriving: because the C3 solve takes agross = min(ac, aj),
+    ! and only ac carries this scaler, dry moss under low light can still assimilate at
+    ! the unscaled RuBP-limited rate. The wetness limitation therefore binds only where
+    ! the solve is Rubisco-limited.
+    vcmax = vcmax * moss_wetness_scaler
 
     ! Apply water limitations to stomatal intercept (hypothesis dependent)
 

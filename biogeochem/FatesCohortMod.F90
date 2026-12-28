@@ -281,6 +281,15 @@ module FatesCohortMod
 
     !---------------------------------------------------------------------------
 
+    ! MOSS
+    real(r8) :: d_cum                   ! consecutive days with NPP at or below 0 [days]
+    real(r8) :: moss_stress_turnover    ! today's leaf loss to carbon stress [kgC/plant/day]
+    real(r8) :: moss_longevity_turnover ! today's leaf loss to leaf longevity alone [kgC/plant/day]
+    real(r8) :: moss_selfshade_turnover ! today's leaf loss to self-shading [kgC/plant/day]
+    real(r8) :: moss_selfshade_lai      ! treelai the self-shading loss rate read today [m2 leaf/m2 crown]
+
+    !---------------------------------------------------------------------------
+
     ! HYDRAULICS
     type(ed_cohort_hydr_type), pointer :: co_hydr ! all cohort hydraulics data, see FatesHydraulicsMemMod.F90
 
@@ -463,6 +472,13 @@ module FatesCohortMod
       this%rx_crown_mort           = nan
       this%rx_fire_mort            = nan
 
+      ! MOSS
+      this%d_cum                   = nan
+      this%moss_stress_turnover    = nan
+      this%moss_longevity_turnover = nan
+      this%moss_selfshade_turnover = nan
+      this%moss_selfshade_lai      = nan
+
     end subroutine NanValues
    
     !===========================================================================
@@ -554,6 +570,13 @@ module FatesCohortMod
       this%rx_cambial_mort         = 0._r8
       this%rx_crown_mort           = 0._r8
       this%rx_fire_mort            = 0._r8
+    
+      ! moss stress count starts at 0; turnover diagnostics read 0 before the first daily step
+      this%d_cum                   = 0._r8
+      this%moss_stress_turnover    = 0._r8
+      this%moss_longevity_turnover = 0._r8
+      this%moss_selfshade_turnover = 0._r8
+      this%moss_selfshade_lai      = 0._r8
     
     end subroutine ZeroValues
    
@@ -804,6 +827,13 @@ module FatesCohortMod
       copyCohort%rx_cambial_mort         = this%rx_cambial_mort
       copyCohort%rx_crown_mort           = this%rx_crown_mort
       copyCohort%rx_fire_mort            = this%rx_fire_mort
+
+      ! MOSS
+      copyCohort%d_cum                   = this%d_cum
+      copyCohort%moss_stress_turnover    = this%moss_stress_turnover
+      copyCohort%moss_longevity_turnover = this%moss_longevity_turnover
+      copyCohort%moss_selfshade_turnover = this%moss_selfshade_turnover
+      copyCohort%moss_selfshade_lai      = this%moss_selfshade_lai
 
       ! HYDRAULICS
       if (hlm_use_planthydro .eq. itrue) then
@@ -1154,6 +1184,11 @@ module FatesCohortMod
       write(fates_log(),*) 'cohort%rx_fire_mort           = ', this%rx_fire_mort
       write(fates_log(),*) 'cohort%size_class             = ', this%size_class
       write(fates_log(),*) 'cohort%size_by_pft_class      = ', this%size_by_pft_class
+      write(fates_log(),*) 'cohort%d_cum                  = ', this%d_cum
+      write(fates_log(),*) 'cohort%moss_stress_turnover   = ', this%moss_stress_turnover
+      write(fates_log(),*) 'cohort%moss_longevity_turnover = ', this%moss_longevity_turnover
+      write(fates_log(),*) 'cohort%moss_selfshade_turnover = ', this%moss_selfshade_turnover
+      write(fates_log(),*) 'cohort%moss_selfshade_lai      = ', this%moss_selfshade_lai
    
       if (associated(this%co_hydr)) call this%co_hydr%Dump()
    

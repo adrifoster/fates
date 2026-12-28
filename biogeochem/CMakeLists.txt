@@ -5,6 +5,13 @@ list(APPEND fates_sources
   FatesAllometryMod.F90
   DamageMainMod.F90
   EDCohortDynamicsMod.F90
-  FatesPatchMod.F90)
+  FatesPatchMod.F90
+  EDPhysiologyMod.F90
+  FatesLandUseChangeMod.F90
+  FatesMossGrowthMod.F90
+  EDCanopyStructureMod.F90
+  EDPatchDynamicsMod.F90
+  EDLoggingMortalityMod.F90
+  EDMortalityFunctionsMod.F90)
 
 sourcelist_to_parent(fates_sources)
