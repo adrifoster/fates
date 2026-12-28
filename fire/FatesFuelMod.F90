@@ -342,11 +342,11 @@ module FatesFuelMod
         end if
         
         if (i == fuel_classes%trunks() .or. i == fuel_classes%large_branches()) then
-          ! use duff moisture code for trunks and large branches
-          moisture(i) = (20.0_r8 + 100.0_r8/exp(0.023_r8*dmc))/100.0_r8*alpha_FMC
+          ! use duff moisture code for trunks and branches
+          moisture(i) = (20.0_r8 + 280.0_r8/exp(0.023_r8*dmc))/100.0_r8 !*alpha_FMC
         else
           ! use fine fuel moisture code for everything else
-          moisture(i) = (147.2_r8*(101.0_r8 - ffmc))/(59.5_r8 + ffmc)/100.0_r8*alpha_FMC
+          moisture(i) = (147.2_r8*(101.0_r8 - ffmc))/(59.5_r8 + ffmc)/100.0_r8!*alpha_FMC
         end if 
       end do
       

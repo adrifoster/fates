@@ -41,6 +41,7 @@ module SyntheticFuelModels
     real(r8)           :: hr1_loading         ! fuel loading for 1 hour fuels [kg/m2]
     real(r8)           :: hr10_loading        ! fuel loading for 10 hour fuels [kg/m2]
     real(r8)           :: hr100_loading       ! fuel loading for 100 hour fuels [kg/m2]
+    real(r8)           :: hr1000_loading      ! fuel loading for 1000 hour fuels [kg/m2]
     real(r8)           :: live_herb_loading   ! fuel loading for live herbacious fuels [kg/m2]
     real(r8)           :: live_woody_loading  ! fuel loading for live woody fuels [kg/m2]
     real(r8)           :: fuel_depth          ! fuel bed depth [m]
@@ -72,7 +73,7 @@ module SyntheticFuelModels
     
   subroutine InitFuelModel(this, fuel_model_index, carrier, fuel_model_name,             &
     wind_adj_factor, hr1_loading, hr10_loading, hr100_loading, live_herb_loading,        &
-    live_woody_loading, fuel_depth)
+    live_woody_loading, fuel_depth, hr1000_loading)
     !
     ! DESCRIPTION:
     ! Initializes the fuel model with input characteristics
@@ -93,6 +94,7 @@ module SyntheticFuelModels
     real(r8),                    intent(in)    :: live_herb_loading  ! loading for live herbacious fuels [US tons/acre]
     real(r8),                    intent(in)    :: live_woody_loading ! loading for live woody fuels [US tons/acre]
     real(r8),                    intent(in)    :: fuel_depth         ! fuel bed depth [ft]
+    real(r8), optional,          intent(in)    :: hr1000_loading     ! loading for 1000-hr fuels [US tons/acre] (default 0)
         
     this%fuel_model_index = fuel_model_index
     this%carrier = carrier 
@@ -102,6 +104,8 @@ module SyntheticFuelModels
     this%hr10_loading = hr10_loading*ustons_acre_to_kgC_m2  ! convert to kgC/m2
     this%hr100_loading = hr100_loading*ustons_acre_to_kgC_m2  ! convert to kgC/m2
     this%live_herb_loading = live_herb_loading*ustons_acre_to_kgC_m2  ! convert to kgC/m2
+    this%hr1000_loading = 0.0_r8
+    if (present(hr1000_loading)) this%hr1000_loading = hr1000_loading*ustons_acre_to_kgC_m2 ! convert to kgC/m2
     this%live_woody_loading = live_woody_loading*ustons_acre_to_kgC_m2  ! convert to kgC/m2
     this%fuel_depth = fuel_depth*ft_to_m ! convert to m
       
@@ -111,7 +115,7 @@ module SyntheticFuelModels
     
   subroutine AddFuelModel(this, fuel_model_index, carrier, fuel_model_name,              &
     wind_adj_factor, hr1_loading, hr10_loading, hr100_loading, live_herb_loading,        &
-    live_woody_loading, fuel_depth)
+    live_woody_loading, fuel_depth, hr1000_loading)
     !
     ! DESCRIPTION:
     ! Adds a fuel model to the dynamic array
@@ -131,6 +135,7 @@ module SyntheticFuelModels
     real(r8),                       intent(in)    :: live_herb_loading  ! loading for live herbacious fuels [US tons/acre]
     real(r8),                       intent(in)    :: live_woody_loading ! loading for live woody fuels [US tons/acre]
     real(r8),                       intent(in)    :: fuel_depth         ! fuel bed depth [ft]
+    real(r8), optional,             intent(in)    :: hr1000_loading     ! loading for 1000-hr fuels [US tons/acre] (default 0)
     
     ! LOCALS:
     type(synthetic_fuel_model)              :: fuel_model         ! fuel model
@@ -156,7 +161,7 @@ module SyntheticFuelModels
     
     call fuel_model%InitFuelModel(fuel_model_index, carrier, fuel_model_name,            &
       wind_adj_factor, hr1_loading, hr10_loading, hr100_loading, live_herb_loading,      &
-      live_woody_loading, fuel_depth)
+      live_woody_loading, fuel_depth, hr1000_loading)
     
     this%fuel_models(this%num_fuel_models) = fuel_model
       
@@ -415,8 +420,16 @@ module SyntheticFuelModels
     ! ------------------------------------------------------------------------------------
     ! CUSTOM FUEL MODELS (indices 14-89)
     !
-    ! PLACEHOLDER VALUES: the upland and lowland loadings below are illustrative only and
-    ! are NOT derived from data. Replace them with site measurements or literature values.
+    ! PLACEHOLDER VALUES: the upland loadings below are illustrative only and are NOT
+    ! derived from data. Replace them with site measurements or literature values.
+    !
+    ! The lowland loadings are the means across the six subplots of CanFIRE fuel inputs
+    ! for plot ZF14-207 (lowland black spruce, burned 2014; CanFIRE run provided by a
+    ! colleague, PLOTS_2024-10-18.csv), converted from kg/m2 dry biomass:
+    !   hr1 = litter, hr10 = medium woody debris, hr100 = coarse woody debris
+    ! The duff layers are deliberately excluded: they burn mostly by smoldering behind the
+    ! fire front and are not surface fuel for rate of spread. As a result the test will
+    ! underestimate total fuel consumption at this site.
     !
     ! NOTE: in FATES only hr1 (-> dead leaves), hr10 (-> twigs), hr100 (-> small/large 
     ! branches) and live_herb (-> live grass) loadings are used (see SetUpFuel). 
@@ -430,7 +443,7 @@ module SyntheticFuelModels
             
     call this%AddFuelModel(fuel_model_index=lowland_fuel_model, carrier='TL',            &
       fuel_model_name='lowland boreal',                                                  &
-      wind_adj_factor=0.33_r8, hr1_loading=0.2_r8, hr10_loading=0.9_r8, hr100_loading=1.5_r8, &
+      wind_adj_factor=0.33_r8, hr1_loading=3.60_r8, hr10_loading=0.54_r8, hr100_loading=1.52_r8, &
       live_herb_loading=0.0_r8, live_woody_loading=0.9_r8, fuel_depth=0.5_r8)
       
     end subroutine GetFuelModels

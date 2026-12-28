@@ -26,7 +26,8 @@ module SFEquationsMod
   public :: PropagatingFlux
   public :: ForwardRateOfSpread
   public :: BackwardRateOfSpread
-  public :: FireDangerIndex
+  public :: FireDangerIndexNesterov
+  public :: FireDangerIndexCFW
   public :: FireDuration
   public :: LengthToBreadth
   public :: FireSize
@@ -346,10 +347,10 @@ module SFEquationsMod
 
     !-------------------------------------------------------------------------------------
     
-    real(r8) function FireDangerIndex(fdi_alpha, fire_weather_index)
+    real(r8) function FireDangerIndexNesterov(fdi_alpha, fire_weather_index)
       !
       !  DESCRIPTION:
-      !  Calculates fire danger index (FDI) [0-1]
+      !  Calculates fire danger index (FDI) using Nesterov Index [0-1]
       !
       !  Equation 7 from Venevsky et al. GCB 2002 (modification of equation 8 in 
       !  Thonicke et al. 2010)
@@ -361,9 +362,24 @@ module SFEquationsMod
       real(r8), intent(in) :: fdi_alpha          ! FDI scaling parameter [unitless]
       real(r8), intent(in) :: fire_weather_index ! fire weather index (e.g. Nesterov)
 
-      FireDangerIndex = 1.0_r8 - exp(-fdi_alpha*fire_weather_index)
+      FireDangerIndexNesterov = 1.0_r8 - exp(-fdi_alpha*fire_weather_index)
 
-    end function FireDangerIndex
+    end function FireDangerIndexNesterov
+
+    !-------------------------------------------------------------------------------------
+      
+    real(r8) function FireDangerIndexCFW(MEF, sumlit_moist)
+      !
+      !  DESCRIPTION:
+      !  Calculates fire danger index (FDI) [0-1] using CFW
+
+      ! ARGUMENTS:
+      real(r8), intent(in) :: MEF          ! moisture of extinction
+      real(r8), intent(in) :: sumlit_moist ! fuel moisture
+
+      FireDangerIndexCFW = max(0.0_r8, (1.0_r8 - (1.0_r8/MEF)*sumlit_moist))
+
+    end function FireDangerIndexCFW
 
     !-------------------------------------------------------------------------------------
     

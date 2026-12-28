@@ -48,6 +48,7 @@ module FatesTestFireMod
       real(r8) :: twig_litter         ! twig litter [kg/m2]
       real(r8) :: small_branch_litter ! small branch litter [kg/m2]
       real(r8) :: large_branch_litter ! large branch litter [kg/m2]
+      real(r8) :: trunk_litter        ! trunk litter [kg/m2]
       real(r8) :: grass_litter        ! grass litter [kg/m2]
       real(r8) :: moss                ! moss [kg/m2]
       
@@ -65,6 +66,7 @@ module FatesTestFireMod
       large_branch_litter = fuel_model_array%fuel_models(i)%hr100_loading*SF_val_CWD_frac(3)/ &
         (SF_val_CWD_frac(2) + SF_val_CWD_frac(3))
         
+      trunk_litter = fuel_model_array%fuel_models(i)%hr1000_loading
       grass_litter = fuel_model_array%fuel_models(i)%live_herb_loading
       
       fuel_name = fuel_model_array%fuel_models(i)%fuel_model_name
@@ -74,7 +76,7 @@ module FatesTestFireMod
       if (present(moss_litter)) moss = moss_litter
       
       call fuel%UpdateLoading(leaf_litter, twig_litter, small_branch_litter,    &
-        large_branch_litter, 0.0_r8, grass_litter, moss)
+        large_branch_litter, trunk_litter, grass_litter, moss)
       
     end subroutine SetUpFuel
 

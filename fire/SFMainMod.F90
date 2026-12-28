@@ -37,6 +37,8 @@ module SFMainMod
   use FatesFuelClassesMod,    only : fuel_classes
   use FatesFuelMod,           only : fuel_type
   use SFFireWeatherMod,       only : fire_weather
+  use SFNesterovMod,          only : nesterov_index
+  use SFCanadianFireWeatherMod, only : canadian_fire_weather
 
   implicit none
   private
@@ -431,7 +433,7 @@ contains
     use EDParamsMod,            only : cg_strikes
     use EDParamsMod,            only : ED_val_nignitions
     use SFParamsMod,            only : SF_val_fdi_alpha
-    use SFEquationsMod,         only : FireDangerIndex
+    use SFEquationsMod,         only : FireDangerIndexNesterov, FireDangerIndexCFW
     use FatesConstantsMod,      only : years_per_day
 
     ! ARGUMENTS:
@@ -463,8 +465,17 @@ contains
       cloud_to_ground_strikes = 1.0_r8   
     else  
       ! USING LIGHTNING STRIKE DATA
-      currentSite%FDI = FireDangerIndex(SF_val_fdi_alpha,                                &
-        currentSite%fireWeather%fire_weather_index)
+      select type (fw => currentSite%fireWeather)
+        class is (nesterov_index)
+          currentSite%FDI = FireDangerIndexNesterov(SF_val_fdi_alpha, &
+            currentSite%fireWeather%fire_weather_index)
+        class is (canadian_fire_weather)
+          currentSite%FDI = 0.5_r8 !FireDangerIndexCFW()
+        class default 
+          write(fates_log(), *) 'Unknown fire weather class selected.'
+          write(fates_log(), *) 'Choose a different fire weather class or upate this subroutine.'
+          call endrun(msg=errMsg( __FILE__, __LINE__))
+      end select
       cloud_to_ground_strikes = cg_strikes
     end if
 

@@ -69,6 +69,7 @@ module SFNesterovMod
     end subroutine update_nesterov_index
 
     !-------------------------------------------------------------------------------------
+  
 
     real(r8) function calc_nesterov_index(temp_C, t_dew)
       !
@@ -108,4 +109,5 @@ module SFNesterovMod
     end function dewpoint
     
     !-------------------------------------------------------------------------------------
+  
 end module SFNesterovMod
