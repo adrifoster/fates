@@ -7,6 +7,7 @@ module test_FireEquations
   use FatesConstantsMod,   only : nearzero
   use FatesUnitTestUtils,  only : endrun_msg
   use SFEquationsMod
+  use CrownFireEquationsMod, only : CrownFireCFB
   use funit
 
   implicit none
@@ -1147,4 +1148,70 @@ module test_FireEquations
       
     end subroutine TotalFireMortality_NegativeMortality_ReturnsZero
     
+    @Test
+    subroutine CrownFireCFB_ActiveROSAboveCritical_ReturnsActive(this)
+      ! test that an active crown fire is returned, with all crown fuel burnt, when the
+      ! active crown fire rate of spread meets the critical rate of spread
+      class(TestFireEquations), intent(inout) :: this     ! test object
+      integer                                 :: active   ! active crown fire [1=yes]
+      integer                                 :: passive  ! passive crown fire [1=yes]
+      real(r8)                                :: CFB      ! crown fraction burnt [0-1]
+
+      call CrownFireCFB(30.0_r8, 25.0_r8, 5.0_r8, 1.0_r8, 10.0_r8, active, passive, CFB)
+      @assertEqual(active, 1)
+      @assertEqual(passive, 0)
+      @assertEqual(CFB, 1.0_r8)
+
+    end subroutine CrownFireCFB_ActiveROSAboveCritical_ReturnsActive
+
+    @Test
+    subroutine CrownFireCFB_SurfaceROSBetweenInitAndSA_ReturnsPassive(this)
+      ! test that a passive crown fire is returned, with crown fraction burnt interpolated
+      ! between the initiation and ROS_SA rates of spread (EQ. 28 in Scott & Reinhardt 2001)
+      class(TestFireEquations), intent(inout) :: this     ! test object
+      integer                                 :: active   ! active crown fire [1=yes]
+      integer                                 :: passive  ! passive crown fire [1=yes]
+      real(r8)                                :: CFB      ! crown fraction burnt [0-1]
+
+      call CrownFireCFB(10.0_r8, 25.0_r8, 4.0_r8, 1.0_r8, 7.0_r8, active, passive, CFB)
+      @assertEqual(active, 0)
+      @assertEqual(passive, 1)
+      @assertEqual(CFB, 0.5_r8, tolerance=high_tol)
+
+    end subroutine CrownFireCFB_SurfaceROSBetweenInitAndSA_ReturnsPassive
+
+    @Test
+    subroutine CrownFireCFB_ZeroActiveROSAboveInit_ReturnsPassiveNoCFB(this)
+      ! test that when the active crown fire rate of spread is zero (FM 10 fuels cannot burn)
+      ! but the surface fire exceeds the initiation threshold, a passive crown fire with no
+      ! crown fraction burnt is returned, even though ROS_SA (computed from a crowning index
+      ! of zero) is below the surface rate of spread
+      class(TestFireEquations), intent(inout) :: this     ! test object
+      integer                                 :: active   ! active crown fire [1=yes]
+      integer                                 :: passive  ! passive crown fire [1=yes]
+      real(r8)                                :: CFB      ! crown fraction burnt [0-1]
+
+      call CrownFireCFB(0.0_r8, 25.0_r8, 4.0_r8, 1.0_r8, 0.5_r8, active, passive, CFB)
+      @assertEqual(active, 0)
+      @assertEqual(passive, 1)
+      @assertEqual(CFB, 0.0_r8)
+
+    end subroutine CrownFireCFB_ZeroActiveROSAboveInit_ReturnsPassiveNoCFB
+
+    @Test
+    subroutine CrownFireCFB_ZeroActiveROSBelowInit_ReturnsNoCrownFire(this)
+      ! test that when the active crown fire rate of spread is zero and the surface fire
+      ! does not exceed the initiation threshold, no crown fire is returned
+      class(TestFireEquations), intent(inout) :: this     ! test object
+      integer                                 :: active   ! active crown fire [1=yes]
+      integer                                 :: passive  ! passive crown fire [1=yes]
+      real(r8)                                :: CFB      ! crown fraction burnt [0-1]
+
+      call CrownFireCFB(0.0_r8, 25.0_r8, 0.5_r8, 1.0_r8, 0.2_r8, active, passive, CFB)
+      @assertEqual(active, 0)
+      @assertEqual(passive, 0)
+      @assertEqual(CFB, 0.0_r8)
+
+    end subroutine CrownFireCFB_ZeroActiveROSBelowInit_ReturnsNoCrownFire
+
 end module test_FireEquations

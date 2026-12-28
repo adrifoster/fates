@@ -1628,6 +1628,62 @@
       "units": "cm-1",
       "data": [13.0, 3.58, 0.98, 0.2, 35.0, 35.0]
     },
+    "fates_crownfire_coeff_lfmc": {
+      "dtype": "float",
+      "dims": ["scalar"],
+      "long_name": "coefficient for live fuel moisture prediction given per unit change in both SMP and LAI",
+      "units": "unitless",
+      "data": [30.0]
+    },
+    "fates_crownfire_inter_lfmc": {
+      "dtype": "float",
+      "dims": ["scalar"],
+      "long_name": "interaction term to account for the interaction between SMP and LAI for live fuel moisture prediction",
+      "units": "unitless",
+      "data": [0.0]
+    },
+    "fates_crownfire_lai_lfmc": {
+      "dtype": "float",
+      "dims": ["scalar"],
+      "long_name": "slope associated with leaf area index for live fuel moisture prediction",
+      "units": "unitless",
+      "data": [0.15]
+    },
+    "fates_crownfire_min_lfmc": {
+      "dtype": "float",
+      "dims": ["scalar"],
+      "long_name": "minimum live fuel moisture content that is observed for the system",
+      "units": "%",
+      "data": [80.0]
+    },
+    "fates_crownfire_smp_lfmc": {
+      "dtype": "float",
+      "dims": ["scalar"],
+      "long_name": "slope associated with soil metric potential for live fuel moisture prediction",
+      "units": "unitless",
+      "data": [4e-4]
+    },
+    "fates_fire_frac_burnt_quad_a":{
+      "dtype": "float",
+      "dims": ["fates_litterclass"],
+      "long_name": "quadratic coefficient of the fraction of fuel burnt vs relative moisture (fire_min_moisture < moisture/MEF <= 1)",
+      "units": "NA",
+      "data": [-1.32, -0.83, -0.17, 0.06, -1.36, -1.72]
+    },
+    "fates_fire_frac_burnt_quad_b":{
+      "dtype": "float",
+      "dims": ["fates_litterclass"],
+      "long_name": "linear coefficient of the fraction of fuel burnt vs relative moisture (fire_min_moisture < moisture/MEF <= 1)",
+      "units": "NA",
+      "data": [0.41, -0.22, -0.82, -0.87, 0.54, 0.57]
+    },
+    "fates_fire_frac_burnt_quad_c":{
+      "dtype": "float",
+      "dims": ["fates_litterclass"],
+      "long_name": "intercept of the fraction of fuel burnt vs relative moisture (fire_min_moisture < moisture/MEF <= 1)",
+      "units": "NA",
+      "data": [0.96, 1.02, 0.98, 0.55, 0.95, 0.98]
+    },
     "fates_fire_low_moisture_Coeff":{
       "dtype": "float",
       "dims": ["fates_litterclass"],

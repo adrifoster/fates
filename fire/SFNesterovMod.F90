@@ -39,7 +39,7 @@ module SFNesterovMod
 
     !-------------------------------------------------------------------------------------
 
-    subroutine update_nesterov_index(this, temp_C, precip, rh, wind)
+    subroutine update_nesterov_index(this, temp_C, precip, rh, wind, latitude)
       !
       !  DESCRIPTION:
       !  Updates Nesterov Index
@@ -50,6 +50,7 @@ module SFNesterovMod
       real(r8),              intent(in)    :: precip ! daily precipitation [mm]
       real(r8),              intent(in)    :: rh     ! daily relative humidity [%]
       real(r8),              intent(in)    :: wind   ! daily wind speed [m/s]
+      real(r8),              intent(in)    :: latitude ! latitude of site [degrees] - not used for this extension
       
       ! LOCALS:
       real(r8) :: t_dew ! dewpoint temperature [degrees C]
@@ -68,6 +69,7 @@ module SFNesterovMod
     end subroutine update_nesterov_index
 
     !-------------------------------------------------------------------------------------
+  
 
     real(r8) function calc_nesterov_index(temp_C, t_dew)
       !
@@ -107,4 +109,5 @@ module SFNesterovMod
     end function dewpoint
     
     !-------------------------------------------------------------------------------------
+  
 end module SFNesterovMod

@@ -39,6 +39,9 @@ module SFParamsMod
    real(r8),protected, allocatable, public :: SF_val_low_moisture_Slope(:)  ! [num_fuel_classes]
    real(r8),protected, allocatable, public :: SF_val_mid_moisture_Coeff(:)  ! [num_fuel_classes]
    real(r8),protected, allocatable, public :: SF_val_mid_moisture_Slope(:)  ! [num_fuel_classes]
+   real(r8),protected, allocatable, public :: SF_val_frac_burnt_quad_a(:)   ! quadratic fuel-burnt coefficient [num_fuel_classes]
+   real(r8),protected, allocatable, public :: SF_val_frac_burnt_quad_b(:)   ! linear fuel-burnt coefficient [num_fuel_classes]
+   real(r8),protected, allocatable, public :: SF_val_frac_burnt_quad_c(:)   ! fuel-burnt intercept [num_fuel_classes]
     ! Prescribed fire relevant parameters
    real(r8),protected, public :: SF_val_rxfire_tpup   ! temperature upper threshold above which rx fire is disallowed
    real(r8),protected, public :: SF_val_rxfire_tplw   ! temperature lower threshold below which rx fire is disallowed
@@ -52,6 +55,13 @@ module SFParamsMod
    real(r8),protected, public :: SF_val_rxfire_fuel_min      ! minimum fuel load at or below which rx fire is disallowed
    real(r8),protected, public :: SF_val_rxfire_fuel_max      ! maximum fuel load at or above which rx fire is disallowed
    real(r8),protected, public :: SF_val_rxfire_min_frac      ! minimum burnable fraction at site level at or above which rx fire is allowed
+   ! Crown fire relevant parameters
+   real(r8),protected, public :: SF_val_crownfire_min_lfmc   ! minimum live fuel moisture content 
+   real(r8),protected, public :: SF_val_crownfire_coeff_lfmc ! live fuel moisture content coefficient
+   real(r8),protected, public :: SF_val_crownfire_smp_lfmc   ! slope associated with soil metric potential for LFMC
+   real(r8),protected, public :: SF_val_crownfire_lai_lfmc   ! slope associated with LAI for LFMC
+   real(r8),protected, public :: SF_val_crownfire_inter_lfmc ! interaction term for SMP and LAI when calculating LFMC  
+   
 
    character(len=*), parameter, private :: sourcefile =  __FILE__
    real(r8),         parameter, private :: min_fire_threshold = 0.0001_r8  ! The minimum reasonable fire intensity threshold [kW/m]
@@ -157,6 +167,9 @@ contains
     allocate(SF_val_low_moisture_Slope(num_fuel_classes))
     allocate(SF_val_mid_moisture_Coeff(num_fuel_classes))
     allocate(SF_val_mid_moisture_Slope(num_fuel_classes))
+    allocate(SF_val_frac_burnt_quad_a(num_fuel_classes))
+    allocate(SF_val_frac_burnt_quad_b(num_fuel_classes))
+    allocate(SF_val_frac_burnt_quad_c(num_fuel_classes))
 
     SF_val_fdi_alpha = nan
     SF_val_miner_total = nan
@@ -177,6 +190,9 @@ contains
     SF_val_low_moisture_Slope(:) = nan
     SF_val_mid_moisture_Coeff(:) = nan
     SF_val_mid_moisture_Slope(:) = nan
+    SF_val_frac_burnt_quad_a(:) = nan
+    SF_val_frac_burnt_quad_b(:) = nan
+    SF_val_frac_burnt_quad_c(:) = nan
     SF_val_rxfire_tpup = nan
     SF_val_rxfire_tplw = nan
     SF_val_rxfire_rhup = nan
@@ -189,6 +205,12 @@ contains
     SF_val_rxfire_fuel_min = nan
     SF_val_rxfire_fuel_max = nan
     SF_val_rxfire_min_frac = nan
+    SF_val_crownfire_min_lfmc = nan
+    SF_val_crownfire_coeff_lfmc = nan
+    SF_val_crownfire_smp_lfmc = nan
+    SF_val_crownfire_lai_lfmc = nan
+    SF_val_crownfire_inter_lfmc = nan
+
 
   end subroutine SpitFireParamsInit
 
@@ -196,7 +218,7 @@ contains
 
   subroutine SpitFireParamsInitForTesting(min_moisture, mid_moisture,                   &
        low_moisture_Coeff, low_moisture_Slope, mid_moisture_Coeff, mid_moisture_Slope,  &
-       miner_total)
+       miner_total, frac_burnt_quad_a, frac_burnt_quad_b, frac_burnt_quad_c)
     !
     ! DESCRIPTION:
     !   Allocates and sets the SPITFIRE parameters that CalculateFuelBurnt reads, taking
@@ -221,6 +243,8 @@ contains
     !   num_fuel_classes must already be set by the caller. Any prior allocation is
     !   discarded, so a test may call this repeatedly with different fuel class counts.
 
+    use shr_infnan_mod , only : nan => shr_infnan_nan, assignment(=)
+
     ! ARGUMENTS:
     real(r8), intent(in) :: min_moisture(num_fuel_classes)       ! litter moisture threshold to be considered very dry
     real(r8), intent(in) :: mid_moisture(num_fuel_classes)       ! litter moisture threshold to be considered medium dry
@@ -229,6 +253,9 @@ contains
     real(r8), intent(in) :: mid_moisture_Coeff(num_fuel_classes) ! spitfire parameter, equation B1 Thonicke et al 2010
     real(r8), intent(in) :: mid_moisture_Slope(num_fuel_classes) ! spitfire parameter, equation B1 Thonicke et al 2010
     real(r8), intent(in) :: miner_total                          ! total mineral content of the fuel
+    real(r8), optional, intent(in) :: frac_burnt_quad_a(num_fuel_classes) ! quadratic fuel-burnt coefficient (NaN if absent)
+    real(r8), optional, intent(in) :: frac_burnt_quad_b(num_fuel_classes) ! linear fuel-burnt coefficient (NaN if absent)
+    real(r8), optional, intent(in) :: frac_burnt_quad_c(num_fuel_classes) ! fuel-burnt intercept (NaN if absent)
 
     if (allocated(SF_val_min_moisture)) deallocate(SF_val_min_moisture)
     if (allocated(SF_val_mid_moisture)) deallocate(SF_val_mid_moisture)
@@ -236,6 +263,9 @@ contains
     if (allocated(SF_val_low_moisture_Slope)) deallocate(SF_val_low_moisture_Slope)
     if (allocated(SF_val_mid_moisture_Coeff)) deallocate(SF_val_mid_moisture_Coeff)
     if (allocated(SF_val_mid_moisture_Slope)) deallocate(SF_val_mid_moisture_Slope)
+    if (allocated(SF_val_frac_burnt_quad_a)) deallocate(SF_val_frac_burnt_quad_a)
+    if (allocated(SF_val_frac_burnt_quad_b)) deallocate(SF_val_frac_burnt_quad_b)
+    if (allocated(SF_val_frac_burnt_quad_c)) deallocate(SF_val_frac_burnt_quad_c)
 
     allocate(SF_val_min_moisture(num_fuel_classes))
     allocate(SF_val_mid_moisture(num_fuel_classes))
@@ -243,6 +273,9 @@ contains
     allocate(SF_val_low_moisture_Slope(num_fuel_classes))
     allocate(SF_val_mid_moisture_Coeff(num_fuel_classes))
     allocate(SF_val_mid_moisture_Slope(num_fuel_classes))
+    allocate(SF_val_frac_burnt_quad_a(num_fuel_classes))
+    allocate(SF_val_frac_burnt_quad_b(num_fuel_classes))
+    allocate(SF_val_frac_burnt_quad_c(num_fuel_classes))
 
     SF_val_min_moisture(:) = min_moisture(:)
     SF_val_mid_moisture(:) = mid_moisture(:)
@@ -251,6 +284,12 @@ contains
     SF_val_mid_moisture_Coeff(:) = mid_moisture_Coeff(:)
     SF_val_mid_moisture_Slope(:) = mid_moisture_Slope(:)
     SF_val_miner_total = miner_total
+    SF_val_frac_burnt_quad_a(:) = nan
+    SF_val_frac_burnt_quad_b(:) = nan
+    SF_val_frac_burnt_quad_c(:) = nan
+    if (present(frac_burnt_quad_a)) SF_val_frac_burnt_quad_a(:) = frac_burnt_quad_a(:)
+    if (present(frac_burnt_quad_b)) SF_val_frac_burnt_quad_b(:) = frac_burnt_quad_b(:)
+    if (present(frac_burnt_quad_c)) SF_val_frac_burnt_quad_c(:) = frac_burnt_quad_c(:)
 
   end subroutine SpitFireParamsInitForTesting
 
@@ -300,32 +339,29 @@ contains
     param_p => pstruct%GetParamFromName("fates_frag_cwd_frac")
     SF_val_CWD_frac(:) = param_p%r_data_1d(:)
 
-    param_p => pstruct%GetParamFromName("fates_frag_maxdecomp")
-    SF_val_max_decomp(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_frag_maxdecomp", SF_val_max_decomp)
     
-    param_p => pstruct%GetParamFromName("fates_fire_SAV")
-    SF_val_SAV(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_SAV", SF_val_SAV)
     
-    param_p => pstruct%GetParamFromName("fates_fire_FBD")
-    SF_val_FBD(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_FBD", SF_val_FBD)
     
-    param_p => pstruct%GetParamFromName("fates_fire_min_moisture")
-    SF_val_min_moisture(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_min_moisture", SF_val_min_moisture)
     
-    param_p => pstruct%GetParamFromName("fates_fire_mid_moisture")
-    SF_val_mid_moisture(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_mid_moisture", SF_val_mid_moisture)
     
-    param_p => pstruct%GetParamFromName("fates_fire_low_moisture_Coeff")
-    SF_val_low_moisture_Coeff(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_low_moisture_Coeff", SF_val_low_moisture_Coeff)
 
-    param_p => pstruct%GetParamFromName("fates_fire_low_moisture_Slope")
-    SF_val_low_moisture_Slope(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_low_moisture_Slope", SF_val_low_moisture_Slope)
     
-    param_p => pstruct%GetParamFromName("fates_fire_mid_moisture_Coeff")
-    SF_val_mid_moisture_Coeff(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_mid_moisture_Coeff", SF_val_mid_moisture_Coeff)
     
-    param_p => pstruct%GetParamFromName("fates_fire_mid_moisture_Slope")
-    SF_val_mid_moisture_Slope(:) = param_p%r_data_1d(:)
+    call GetFuelClassParam(pstruct, "fates_fire_mid_moisture_Slope", SF_val_mid_moisture_Slope)
+
+    call GetFuelClassParam(pstruct, "fates_fire_frac_burnt_quad_a", SF_val_frac_burnt_quad_a)
+
+    call GetFuelClassParam(pstruct, "fates_fire_frac_burnt_quad_b", SF_val_frac_burnt_quad_b)
+
+    call GetFuelClassParam(pstruct, "fates_fire_frac_burnt_quad_c", SF_val_frac_burnt_quad_c)
     
     param_p => pstruct%GetParamFromName("fates_rxfire_temp_upthreshold")
     SF_val_rxfire_tpup = param_p%r_data_scalar
@@ -362,7 +398,54 @@ contains
     
     param_p => pstruct%GetParamFromName("fates_rxfire_min_frac")
     SF_val_rxfire_min_frac = param_p%r_data_scalar
+
+    param_p => pstruct%GetParamFromName("fates_crownfire_min_lfmc")
+    SF_val_crownfire_min_lfmc = param_p%r_data_scalar
+
+    param_p => pstruct%GetParamFromName("fates_crownfire_coeff_lfmc")
+    SF_val_crownfire_coeff_lfmc = param_p%r_data_scalar
+
+    param_p => pstruct%GetParamFromName("fates_crownfire_smp_lfmc")
+    SF_val_crownfire_smp_lfmc = param_p%r_data_scalar
+
+    param_p => pstruct%GetParamFromName("fates_crownfire_lai_lfmc")
+    SF_val_crownfire_lai_lfmc = param_p%r_data_scalar
+
+    param_p => pstruct%GetParamFromName("fates_crownfire_inter_lfmc")
+    SF_val_crownfire_inter_lfmc = param_p%r_data_scalar
     
   end subroutine TransferParamsSpitFire
+
+  ! ======================================================================
+
+  subroutine GetFuelClassParam(pstruct, param_name, values)
+    !
+    ! DESCRIPTION:
+    ! Reads a parameter dimensioned by fates_litterclass and checks that the 
+    ! parameter file has the same number of fuel classes as the code
+    !
+
+    ! ARGUMENTS:
+    type(params_type), intent(inout) :: pstruct                    ! all parameters
+    character(len=*),  intent(in)    :: param_name                 ! parameter name
+    real(r8),          intent(out)   :: values(num_fuel_classes)   ! parameter values
+
+    ! LOCALS:
+    type(param_type), pointer :: param_p ! pointer to parameter
+
+    param_p => pstruct%GetParamFromName(param_name)
+
+    if (size(param_p%r_data_1d) /= num_fuel_classes) then
+      write(fates_log(),*) 'Parameter ', trim(param_name), ' has ', size(param_p%r_data_1d), &
+        ' fuel (litter) classes, but FATES expects ', num_fuel_classes, '.'
+      write(fates_log(),*) 'The fates_litterclass dimension of the parameter file must match'
+      write(fates_log(),*) 'FatesFuelClassesMod (twig, small branch, large branch, trunk,'
+      write(fates_log(),*) 'dead leaves, live grass, moss).'
+      call endrun(msg=errMsg(sourcefile, __LINE__))
+    end if
+
+    values(:) = param_p%r_data_1d(:)
+
+  end subroutine GetFuelClassParam
 
 end module SFParamsMod

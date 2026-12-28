@@ -10,12 +10,17 @@ module FatesFuelMod
   use FatesConstantsMod,   only : nearzero
   use SFNesterovMod,       only : nesterov_index
   use SFFireWeatherMod,    only : fire_weather
+  use SFCanadianFireWeatherMod, only : canadian_fire_weather
+  use FatesLitterMod,      only : ncwd
   use FatesGlobals,        only : fates_log
   use FatesGlobals,        only : endrun => fates_endrun
   use shr_log_mod,         only : errMsg => shr_log_errMsg
 
   implicit none
   private
+
+  public :: CalculateFuelMoistureNesterov
+  public :: MoistureOfExtinction
 
   type, public :: fuel_type
     
@@ -28,6 +33,11 @@ module FatesFuelMod
     real(r8) :: bulk_density_notrunks                ! weighted average of bulk density across non-trunk fuel classes [kg/m3]
     real(r8) :: SAV_notrunks                         ! weighted average of surface area to volume ratio across non-trunk fuel classes [/cm]
     real(r8) :: MEF_notrunks                         ! weighted average of moisture of extinction across non-trunk fuel classes [m3/m3]
+    real(r8) :: canopy_fuel_load                     ! patch level total canopy fuel load [kg biomass]
+    real(r8) :: canopy_base_height                   ! patch level canopy base height at which biomass density > minimum density required for canopy fire spread [m]
+    real(r8) :: canopy_bulk_density                  ! patch level canopy fuel bulk density [kg biomass m-3]
+    real(r8) :: canopy_water_content                 ! patch level canopy water content [%]
+
 
     contains
       
@@ -39,9 +49,12 @@ module FatesFuelMod
       procedure :: UpdateFuelMoisture
       procedure :: AverageBulkDensity_NoTrunks
       procedure :: AverageSAV_NoTrunks
+      procedure :: CalculateCanopyFuelLoad
+      procedure :: CalculateCanopyBulkDensity
       procedure :: CalculateFuelBurnt
       procedure :: CalculateResidenceTime
       procedure :: Deallocate
+      procedure :: CanopyWaterContent
 
   end type fuel_type
 
@@ -79,6 +92,10 @@ module FatesFuelMod
       this%bulk_density_notrunks = 0.0_r8
       this%SAV_notrunks = 0.0_r8
       this%MEF_notrunks = 0.0_r8 
+      this%canopy_fuel_load = 0.0_r8
+      this%canopy_base_height = 0.0_r8
+      this%canopy_bulk_density = 0.0_r8
+      this%canopy_water_content = 0.0_r8
 
     end subroutine Init 
     
@@ -120,7 +137,15 @@ module FatesFuelMod
       this%bulk_density_notrunks = this%bulk_density_notrunks*self_weight +              &
         donor_fuel%bulk_density_notrunks*donor_weight      
       this%SAV_notrunks = this%SAV_notrunks*self_weight + donor_fuel%SAV_notrunks*donor_weight
-      this%MEF_notrunks = this%MEF_notrunks*self_weight + donor_fuel%MEF_notrunks*donor_weight    
+      this%MEF_notrunks = this%MEF_notrunks*self_weight + donor_fuel%MEF_notrunks*donor_weight  
+      this%canopy_fuel_load = this%canopy_fuel_load*self_weight +      &
+        donor_fuel%canopy_fuel_load*donor_weight
+      this%canopy_base_height = this%canopy_base_height*self_weight +   &
+        donor_fuel%canopy_base_height*donor_weight
+      this%canopy_bulk_density = this%canopy_bulk_density*self_weight +    &
+        donor_fuel%canopy_bulk_density*donor_weight
+      this%canopy_water_content = this%canopy_water_content*self_weight +    &
+        donor_fuel%canopy_water_content*donor_weight
       
     end subroutine Fuse
 
@@ -221,9 +246,14 @@ module FatesFuelMod
 
     !-------------------------------------------------------------------------------------
     
-    subroutine UpdateFuelMoisture(this, sav_fuel, drying_ratio, fwet_moss_tot, fireWeatherClass)
+    subroutine UpdateFuelMoisture(this, sav_fuel, drying_ratio, fwet_moss_tot, fireWeatherClass, &
+        moss_moisture, class_moisture)
       ! DESCRIPTION:
       !   Updates fuel moisture depending on what fire weather class is in use
+      !
+      !   Moss moisture can instead be supplied from outside the fire weather index 
+      !   (moss_moisture), since moss water content is tied to the ground surface rather
+      !   than to atmospheric drying
       
       ! ARGUMENTS:
       class(fuel_type),    intent(inout) :: this                       ! fuel class
@@ -231,6 +261,8 @@ module FatesFuelMod
       real(r8),            intent(in)    :: drying_ratio               ! drying ratio
       real(r8),            intent(in)    :: fwet_moss_tot              ! total-water moss wetness proxy; ignored if moss fuel classes absent [0-1]
       class(fire_weather), intent(in)    :: fireWeatherClass           ! fireWeatherClass
+      real(r8), optional,  intent(in)    :: moss_moisture              ! moss moisture for both moss classes, overrides the wetness-proxy value [m3/m3]
+      real(r8), optional,  intent(out)   :: class_moisture(num_fuel_classes) ! fuel moisture of each fuel class [m3/m3]
       
       real(r8) :: moisture(num_fuel_classes)               ! fuel moisture [m3/m3]
       real(r8) :: moisture_of_extinction(num_fuel_classes) ! fuel moisture of extinction [m3/m3]
@@ -243,6 +275,9 @@ module FatesFuelMod
           class is (nesterov_index)
             call CalculateFuelMoistureNesterov(sav_fuel, drying_ratio,                   &
               fireWeatherClass%fire_weather_index, moisture)
+          class is (canadian_fire_weather)
+            call CalculateFuelMoistureCFWI(sav_fuel, fireWeatherClass%ffmc,              &
+              fireWeatherClass%dmc, moisture)
           class default 
             write(fates_log(), *) 'Unknown fire weather class selected.'
             write(fates_log(), *) 'Choose a different fire weather class or upate this subroutine.'
@@ -265,18 +300,24 @@ module FatesFuelMod
         !
         ! MEF is MEF_a - MEF_b*log(sav_fuel) (MoistureOfExtinction, below), so for moss it
         ! is fixed by the moss entries of fates_fire_SAV on the FATES parameter file and by
-        ! nothing else, rising as SAV falls: at the shipped SAV of 66 /cm it is 0.2475
-        ! m3/m3. A moss class burns while fwet_moss_tot is under
+        ! nothing else, rising as SAV falls. A moss class burns while fwet_moss_tot is under
         ! (MEF - hlm_moss_fuel_moisture_*_intercept)/hlm_moss_fuel_moisture_*_slope, both
-        ! set by the host; at the shipped intercept of 0 and slope of 0.7 that puts both
-        ! moss classes' extinction at fwet_moss_tot = 0.354.
+        ! set by the host.
+        !
+        ! An externally supplied moss_moisture (used by the fire unit and functional tests)
+        ! overrides the wetness-proxy value for both moss classes.
         !
         ! On a patch with no live vegetation, fwet_moss_tot is taken from the soil proxy.
         if (fuel_classes%moss_classes_present()) then
-          moisture(fuel_classes%live_moss()) = max(0.0_r8,                              &
-            hlm_moss_fuel_moisture_live_intercept + hlm_moss_fuel_moisture_live_slope*fwet_moss_tot)
-          moisture(fuel_classes%dead_moss()) = max(0.0_r8,                              &
-            hlm_moss_fuel_moisture_dead_intercept + hlm_moss_fuel_moisture_dead_slope*fwet_moss_tot)
+          if (present(moss_moisture)) then
+            moisture(fuel_classes%live_moss()) = moss_moisture
+            moisture(fuel_classes%dead_moss()) = moss_moisture
+          else
+            moisture(fuel_classes%live_moss()) = max(0.0_r8,                              &
+              hlm_moss_fuel_moisture_live_intercept + hlm_moss_fuel_moisture_live_slope*fwet_moss_tot)
+            moisture(fuel_classes%dead_moss()) = max(0.0_r8,                              &
+              hlm_moss_fuel_moisture_dead_intercept + hlm_moss_fuel_moisture_dead_slope*fwet_moss_tot)
+          end if
         end if
 
         this%average_moisture_notrunks = 0.0_r8
@@ -297,7 +338,10 @@ module FatesFuelMod
         this%effective_moisture(1:num_fuel_classes) = 0.0_r8
         this%average_moisture_notrunks = 0.0_r8
         this%MEF_notrunks = 0.0_r8
+        moisture(1:num_fuel_classes) = 0.0_r8
       end if
+
+      if (present(class_moisture)) class_moisture(:) = moisture(:)
       
     end subroutine UpdateFuelMoisture
     
@@ -331,6 +375,47 @@ module FatesFuelMod
       end do
       
     end subroutine CalculateFuelMoistureNesterov
+    
+    !-------------------------------------------------------------------------------------
+    
+    subroutine CalculateFuelMoistureCFWI(sav_fuel, ffmc, dmc, moisture)
+      !
+      ! DESCRIPTION:
+      !   Updates fuel moisture
+
+      ! ARGUMENTS:
+      real(r8), intent(in)  :: sav_fuel(num_fuel_classes) ! surface area to volume ratio of all fuel types [/cm]
+      real(r8), intent(in)  :: ffmc           ! fine fuel moisture code
+      real(r8), intent(in)  :: dmc            ! duff moisture code
+      real(r8), intent(out) :: moisture(num_fuel_classes) ! moisture of litter [m3/m3]
+      
+      ! LOCALS
+      integer  :: i         ! looping index
+      real(r8) :: alpha_FMC ! intermediate variable for calculating fuel moisture
+      
+      ! CONSTANTS:
+      real(r8) :: drying_rat = 250.0_r8
+    
+      do i = 1, num_fuel_classes
+        if (i == fuel_classes%live_grass()) then 
+          ! live grass moisture is a function of SAV and changes via drying index
+          ! along the same relationship as the 1 hour fuels
+          ! live grass has same SAV as dead grass, but retains more moisture with this calculation
+          alpha_FMC = exp(-1.0_r8*(sav_fuel(fuel_classes%twigs())/drying_rat))
+        else
+          alpha_FMC = exp(-1.0_r8*(sav_fuel(i)/drying_rat))
+        end if
+        
+        if (i == fuel_classes%trunks() .or. i == fuel_classes%large_branches()) then
+          ! use duff moisture code for trunks and branches
+          moisture(i) = (20.0_r8 + 280.0_r8/exp(0.023_r8*dmc))/100.0_r8 !*alpha_FMC
+        else
+          ! use fine fuel moisture code for everything else
+          moisture(i) = (147.2_r8*(101.0_r8 - ffmc))/(59.5_r8 + ffmc)/100.0_r8!*alpha_FMC
+        end if 
+      end do
+      
+    end subroutine CalculateFuelMoistureCFWI
     
     !-------------------------------------------------------------------------------------
     
@@ -443,15 +528,125 @@ module FatesFuelMod
     end subroutine AverageSAV_NoTrunks
     
   !---------------------------------------------------------------------------------------
-    
+
+    subroutine CalculateCanopyFuelLoad(this, leaf_c, woody_c, &
+      cwd_frac_adj, canopy_fuel_1h)
+      ! DESCRIPTION:
+      ! Calculate canopy fuel load by summing up leaf biomass and 1 hour woody biomass
+      ! XLG: I did not change how Sam L. calculate canopy fuel load here except 
+      ! switch to the adjusted CWD instead of using the default parameter
+      ! Seems only including leaf biomass is recommend by Gruz et al. 2003:
+      ! https://www.sierraforestlegacy.org/Resources/Conservation/FireForestEcology/FireScienceResearch/FireEcology/FireEcology-Cruz03.pdf 
+
+      ! ARGUMENTS:
+      class(fuel_type), intent(inout) :: this                    ! fuel class
+      real(r8),         intent(in)    :: leaf_c                  ! leaf biomass of each cohort [kg biomass]
+      real(r8),         intent(in)    :: woody_c                 ! 1-hour woody fuels [kg biomass]
+      real(r8),         intent(in)    :: cwd_frac_adj(ncwd)      ! adjusted coarse woody debris fraction [fraction]
+      real(r8),         intent(out)   :: canopy_fuel_1h          ! leaf + 1-hour woody biomass of current cohort [kg biomass]
+
+      ! calculate canopy fuel load for FATES crown fire
+      canopy_fuel_1h = woody_c * cwd_frac_adj(1) + leaf_c
+      this%canopy_fuel_load = this%canopy_fuel_load + canopy_fuel_1h
+
+      
+    end subroutine CalculateCanopyFuelLoad
+
+
+  !---------------------------------------------------------------------------------------
+    subroutine CalculateCanopyBulkDensity(this, biom_matrix, max_height)
+      ! DESCRIPTION:
+      ! Calculate canopy fuel bulk density [kg biomass / m3] by searching for 
+      ! the canopy height (canopy base height CBH) at which canopy fuel bed density 
+      ! is > minimum canopy fuel density [0.011 kg biomass/m3] for propogating canopy fire; 
+      ! CBD is then calculated as canopy fuel load devided by 
+      ! crown depth ( CD= max. canopy height - CBH).
+      ! XLG: one modification I made compare to Sam L. version is that I recalculate
+      ! canopy fuel load after knowing CD by excluding fuels below CBH. As if including
+      ! fuels below CBH then we are artificially "condense" canopy fuel bed by deviding total
+      ! fuel load by an average, shallower CD. 
+
+      ! ARGUMENTS:
+      class(fuel_type), intent(inout) :: this                  ! fuel class
+      real(r8),         intent(in)    :: biom_matrix(0:)        ! 1m biomass bin (kg/m3) in the vertical space to sort the canopy fule 
+                                                               ! across cohorts, used to search for CBH
+      real(r8),         intent(in)    :: max_height            ! the max. cohort height at current patch [m]
+
+      ! Locals:
+      real(r8) :: canopy_top_height             ! the highest point at which biomass density is > minimum canopy fuel density [m]
+      integer  :: ih                            ! biomass bin counter
+
+      ! Params:
+      real(r8), parameter :: min_density_canopy_fuel = 0.011_r8   ! minimum canopy fuel density for propogating canopy fire
+                                                                  ! vertically through canopy.
+                                                                  ! Scott and Reinhardt 2001 RMRS-RP-29
+
+      ! loop from 1m to 70m to find CBH
+      do ih=0,int(max_height)
+        if (biom_matrix(ih) > min_density_canopy_fuel) then
+          this%canopy_base_height = dble(ih) + 1.0_r8   ! the dimension index of biom_matrix is a ronded-down integer of cohort height
+                                                   ! add 1 to be conservative when searching for CBH
+
+          exit
+        else                                            ! when this is an open stand that there is no such a height, use max_height
+          this%canopy_base_height = max_height
+        end if
+      end do
+
+      ! now loop from top to bottom to find the highest point at which the minimum bulk density is met
+      ! XLG: I modified the way how canopy bulk density is calculated by reducing the maximum canopy height
+      ! to the highest point where the minimum bulk density is met. 
+  
+      do ih = int(max_height), 0, -1
+        if (biom_matrix(ih) > min_density_canopy_fuel) then
+          canopy_top_height = dble(ih) + 1.0_r8 
+          exit
+        else
+          canopy_top_height = max_height 
+        end if
+      end do
+
+      ! XLG: We now only calculate canopy bulk density for fuels between
+      ! canopy base and top height 
+      if ((canopy_top_height - this%canopy_base_height) > nearzero) then
+        this%canopy_bulk_density = sum(biom_matrix(int(this%canopy_base_height-1.0_r8):int(canopy_top_height-1.0_r8))) / &
+        (canopy_top_height - this%canopy_base_height)
+      else
+        this%canopy_bulk_density = 0.0_r8
+      end if
+      
+
+    end subroutine CalculateCanopyBulkDensity
+
+ !---------------------------------------------------------------------------------------
+
+    subroutine CanopyWaterContent(this, co_cwc, co_fuel)
+      ! DESCRIPTION:
+      ! Calculates live canopy water content  
+      ! as sum of fuel load weighted cohort level live fuel moisture content
+      !
+      ! ARGUMENTS
+      class(fuel_type), intent(inout) :: this                  ! fuel class
+      real(r8),         intent(in)    :: co_cwc               ! coohort live fuel moisture content [%]
+      real(r8),         intent(in)    :: co_fuel               ! cohort canopy fuel, only 1 hour woody + leaf 
+
+      this%canopy_water_content = this%canopy_water_content + &
+      co_cwc * co_fuel/this%canopy_fuel_load
+      
+
+    end subroutine CanopyWaterContent
+
+ !---------------------------------------------------------------------------------------
+
+   
     subroutine CalculateFuelBurnt(this, fuel_consumed)
       ! DESCRIPTION:
       !   Calculates the fraction and total amount of fuel burnt
       !
       
-      use SFParamsMod, only : SF_val_mid_moisture, SF_val_mid_moisture_Coeff
-      use SFParamsMod, only : SF_val_mid_moisture_Slope, SF_val_min_moisture
-      use SFParamsMod, only : SF_val_low_moisture_Coeff, SF_val_low_moisture_Slope
+      use SFParamsMod, only : SF_val_min_moisture
+      use SFParamsMod, only : SF_val_frac_burnt_quad_a, SF_val_frac_burnt_quad_b
+      use SFParamsMod, only : SF_val_frac_burnt_quad_c
       use SFParamsMod, only : SF_val_miner_total
       use FatesInterfaceTypesMod, only : hlm_moss_max_burn_frac
 
@@ -472,7 +667,9 @@ module FatesFuelMod
 
       this%frac_burnt(:) = 1.0_r8
         
-      ! Calculate fraction of litter is burnt for all classes. 
+      ! Calculate fraction of litter is burnt for all classes. Between the very-dry
+      ! threshold and the moisture of extinction this is a quadratic in relative moisture
+      ! (fates_fire_frac_burnt_quad_a/b/c), replacing the two-segment linear form of
       ! Equation B1 in Thonicke et al. 2010
       do i = 1, num_fuel_classes        
         
@@ -481,14 +678,11 @@ module FatesFuelMod
         if (rel_moisture <= SF_val_min_moisture(i)) then
           ! very dry litter
           this%frac_burnt(i) = 1.0_r8 
-        else if (rel_moisture > SF_val_min_moisture(i) .and. rel_moisture <= SF_val_mid_moisture(i)) then
+        else if (rel_moisture > SF_val_min_moisture(i) .and. rel_moisture <= 1.0_r8) then
           ! low to medium moisture
-          this%frac_burnt(i) = max(0.0_r8, min(1.0_r8, SF_val_low_moisture_Coeff(i) - &
-            SF_val_low_moisture_Slope(i)*rel_moisture))
-        else if (rel_moisture > SF_val_mid_moisture(i) .and. rel_moisture <= 1.0_r8) then
-          ! medium to high moisture
-          this%frac_burnt(i) = max(0.0_r8, min(1.0_r8, SF_val_mid_moisture_Coeff(i) - &
-            SF_val_mid_moisture_Slope(i)*rel_moisture))
+          this%frac_burnt(i) = max(0.0_r8, min(1.0_r8, SF_val_frac_burnt_quad_a(i)*rel_moisture**2 + &
+            SF_val_frac_burnt_quad_b(i)*rel_moisture + SF_val_frac_burnt_quad_c(i)))
+          
         else 
           ! very wet litter
           this%frac_burnt(i) = 0.0_r8  

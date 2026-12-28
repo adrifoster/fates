@@ -26,8 +26,11 @@ module FatesUnitTestIOMod
     module procedure WriteVar1DReal
     module procedure WriteVar2DReal
     module procedure WriteVar3DReal
+    module procedure WriteVar4DReal
+    module procedure WriteVar5DReal
     module procedure WriteVar1DInt
     module procedure WriteVar2DInt
+    module procedure WriteVar3DInt
     module procedure WriteVar1DChar
     module procedure WriteVar2DChar
   end interface
@@ -561,6 +564,40 @@ module FatesUnitTestIOMod
 
   !  =====================================================================================
 
+  subroutine WriteVar4DReal(ncid, varID, data)
+    !
+    ! DESCRIPTION:
+    ! Write 3D real data
+    !
+
+    ! ARGUMENTS:
+    integer,  intent(in) :: ncid           ! netcdf file id
+    integer,  intent(in) :: varID          ! variable ID
+    real(r8), intent(in) :: data(:,:,:,:)  ! data to write
+
+    call Check(nf90_put_var(ncid, varID, data(:,:,:,:)))
+
+  end subroutine WriteVar4DReal
+
+  !  =====================================================================================
+
+  subroutine WriteVar5DReal(ncid, varID, data)
+    !
+    ! DESCRIPTION:
+    ! Write 5d real data
+
+    ! ARGUMENTS:
+    integer,  intent(in)  :: ncid             ! netcdf file id
+    integer,  intent(in)  :: varID            ! variable ID
+    real(r8), intent(in)  :: data(:,:,:,:,:)  ! data to write 
+
+    call Check(nf90_put_var(ncid, varID, data(:,:,:,:,:)))
+
+  end subroutine WriteVar5DReal
+
+  !  =====================================================================================
+
+  
   subroutine WriteVar1DInt(ncid, varID, data)
     !
     ! DESCRIPTION:
@@ -592,6 +629,23 @@ module FatesUnitTestIOMod
     call Check(nf90_put_var(ncid, varID, data(:,:)))
 
   end subroutine WriteVar2DInt
+
+  !  =====================================================================================
+
+  subroutine WriteVar3DInt(ncid, varID, data)
+    !
+    ! DESCRIPTION:
+    ! Write 3D integer data
+    !
+
+    ! ARGUMENTS:
+    integer, intent(in) :: ncid        ! netcdf file id
+    integer, intent(in) :: varID       ! variable ID
+    integer, intent(in) :: data(:,:,:) ! data to write
+
+    call Check(nf90_put_var(ncid, varID, data(:,:,:)))
+
+  end subroutine WriteVar3DInt
 
   !  =====================================================================================
   

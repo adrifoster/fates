@@ -1582,6 +1582,7 @@ contains
          hlm_sf_successful_ignitions_def = unset_int
          hlm_sf_anthro_ignitions_def = unset_int
          hlm_use_managed_fire = unset_int
+         hlm_use_crown_fire = unset_int
          hlm_use_planthydro = unset_int
          hlm_use_lu_harvest   = unset_int
          hlm_num_lu_harvest_cats   = unset_int
@@ -1869,6 +1870,11 @@ contains
 
          if(hlm_use_managed_fire .eq. unset_int) then
             write(fates_log(), *) 'switch for managed fire mode unset: hlm_use_managed_fire, exiting'
+            call endrun(msg=errMsg(sourcefile, __LINE__))
+         end if
+
+         if(hlm_use_crown_fire .eq. unset_int) then
+            write(fates_log(), *) 'switch for crown fire mode unset: hlm_use_crown_fire, exiting'
             call endrun(msg=errMsg(sourcefile, __LINE__))
          end if
 
@@ -2168,6 +2174,12 @@ contains
                hlm_use_managed_fire = ival
                if (fates_global_verbose()) then
                   write(fates_log(),*) 'Transfering hlm_use_managed_fire =',ival,' to FATES'
+              end if
+              
+            case('use_crown_fire')
+               hlm_use_crown_fire = ival
+               if (fates_global_verbose()) then
+                  write(fates_log(),*) 'Transfering hlm_use_crown_fire =',ival,' to FATES'
               end if
               
                

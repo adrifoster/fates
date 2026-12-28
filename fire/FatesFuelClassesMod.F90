@@ -13,6 +13,8 @@ module FatesFuelClassesMod
     ! There are eight fuel classes:
     ! 1) twigs, 2) small branches, 3) large branches 4) trunks
     ! 5) dead leaves, 6) live grass, 7) live moss, 8) dead moss
+    ! NOTE: classes 1-4 must match the CWD (ncwd) ordering used by the litter code,
+    ! and the order must match the fates_litterclass dimension of the parameter file
     integer, private :: twigs_i = 1          ! array index for twigs pool
     integer, private :: small_branches_i = 2 ! array index for small branches pool
     integer, private :: large_branches_i = 3 ! array index for large branches pool
