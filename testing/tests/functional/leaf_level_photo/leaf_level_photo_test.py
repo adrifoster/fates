@@ -32,6 +32,10 @@ class LeafLevelPhoto(FunctionalTest):
         ("soilfrac", "Soil water content (fraction of saturation)", "soil water content"),
     ]
 
+    # plot labels that differ for the moss PFT (see LeafLevelPhotoMoss)
+    _TITLE_PREFIX = "Leaf-level photosynthesis"
+    _GS_LABEL = "Stomatal conductance\n($\\mu$mol H$_2$O m$^{-2}$ s$^{-1}$)"
+
     def plot_output(self, run_dir: str, save_figs: bool, plot_dir: str):
         """Plots - update this to plot your output
 
@@ -88,7 +92,7 @@ class LeafLevelPhoto(FunctionalTest):
         panels = [
             (axes[0, 0], f"agross_by{dim}", "Gross photosynthesis\n($\\mu$molC m$^{-2}$ s$^{-1}$)"),
             (axes[0, 1], f"anet_by{dim}", "Net photosynthesis\n($\\mu$molC m$^{-2}$ s$^{-1}$)"),
-            (axes[1, 0], f"gs_by{dim}", "Stomatal conductance\n($\\mu$mol H$_2$O m$^{-2}$ s$^{-1}$)"),
+            (axes[1, 0], f"gs_by{dim}", cls._GS_LABEL),
             (axes[1, 1], f"ci_by{dim}", "Intracellular CO$_2$\n(ppm)"),
         ]
 
@@ -103,7 +107,74 @@ class LeafLevelPhoto(FunctionalTest):
             axis.set_xlabel(xlabel, fontsize=10)
             axis.set_ylabel(ylabel, fontsize=10)
 
-        fig.suptitle(f"Leaf-level photosynthesis vs. {title}", fontsize=12)
+        fig.suptitle(f"{cls._TITLE_PREFIX} vs. {title}", fontsize=12)
 
         if save_fig:
             fig.savefig(os.path.join(plot_dir, f"leaf_level_photo_{dim}.png"))
+
+
+class LeafLevelPhotoMoss(LeafLevelPhoto, FunctionalTest):
+    """Leaf-level photosynthesis for the first non-vascular (moss) PFT in the
+    parameter file. Same driver as LeafLevelPhoto, run with the PFT argument
+    'moss'; needs a parameter file with a moss PFT (run with -f).
+
+    FunctionalTest is listed as a direct base because the test loader only
+    registers direct subclasses of it.
+    """
+    name = "leaf_level_photo_moss"
+
+    _SWEEPS = LeafLevelPhoto._SWEEPS + [
+        ("mosswet", "Moss wetness (fraction)", "moss wetness"),
+    ]
+
+    _TITLE_PREFIX = "Moss photosynthesis"
+    # moss has no stomata: gs is the conductance intercept plus the Druel
+    # assimilation-driven term, and plays no part in the moss carbon solve
+    _GS_LABEL = "Conductance, no stomata\n($\\mu$mol H$_2$O m$^{-2}$ s$^{-1}$)"
+
+    def plot_output(self, run_dir: str, save_figs: bool, plot_dir: str):
+        """Plots every sweep, plus the two moss wetness factors
+
+        Args:
+            run_dir (str): run directory
+            save_figs (bool): whether or not to save the figures
+            plot_dir (str): plot directory to save the figures to
+        """
+        super().plot_output(run_dir, save_figs, plot_dir)
+        data = xr.open_dataset(os.path.join(run_dir, self.out_file))
+        self.plot_moss_factors(data, save_figs, plot_dir)
+
+    @classmethod
+    def plot_moss_factors(cls, data: xr.Dataset, save_fig: bool, plot_dir: str = None):
+        """Plots the moss capacity/respiration wetness scaler and the CO2
+        water-film factor against moss wetness, with gross photosynthesis, to
+        show the two opposing wetness effects behind the wetness sweep
+
+        Args:
+            data (xarray Dataset): the leaf-level photosynthesis dataset
+            save_fig (bool): whether or not to write out the figure
+            plot_dir (str): if saving figure, where to write to
+        """
+        x = data["mosswet"].values
+        fig, axis = plt.subplots(figsize=(7, 4.5))
+        axis.plot(x, data["moss_scaler_bymosswet"].values, lw=1.2, color="tab:green",
+                  label="Capacity and respiration scaler")
+        axis.plot(x, data["moss_film_bymosswet"].values, lw=1.2, color="tab:purple",
+                  label="CO$_2$ water-film factor on boundary-layer conductance")
+        axis.set_yscale("log")
+        axis.set_ylabel("Factor (-)", fontsize=10)
+        axis.set_xlabel("Moss wetness (fraction)", fontsize=10)
+        cls._style_axis(axis)
+
+        twin = axis.twinx()
+        twin.plot(x, data["agross_bymosswet"].values, lw=1.2, color="k", ls="--",
+                  label="Gross photosynthesis")
+        twin.set_ylabel("Gross photosynthesis\n($\\mu$molC m$^{-2}$ s$^{-1}$)", fontsize=10)
+        twin.spines["top"].set_visible(False)
+
+        lines = axis.get_lines() + twin.get_lines()
+        axis.legend(lines, [line.get_label() for line in lines], fontsize=8, loc="lower left")
+        fig.suptitle("Moss wetness factors", fontsize=12)
+
+        if save_fig:
+            fig.savefig(os.path.join(plot_dir, "leaf_level_photo_moss_factors.png"))

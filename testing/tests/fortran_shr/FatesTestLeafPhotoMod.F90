@@ -6,6 +6,9 @@ module FatesTestLeafPhotoMod
   
   use FatesConstantsMod,      only : r8 => fates_r8
   use FatesInterfaceTypesMod, only : hlm_maintresp_leaf_model
+  use FatesInterfaceTypesMod, only : hlm_moss_scale_resp_by_fwet
+  use FatesConstantsMod,      only : itrue, ifalse
+  use FatesPatchMod,          only : fates_patch_type
   use FatesConstantsMod,      only : lmrmodel_ryan_1991
   use FatesConstantsMod,      only : lmrmodel_atkin_etal_2017
   use PRTParametersMod,       only : prt_params
@@ -64,7 +67,7 @@ module FatesTestLeafPhotoMod
   subroutine EvaluateLeafPhotosynthesis(pft, par_abs, veg_tempk, t_growth, t_home, &
     can_press, can_co2_ppress, can_o2_ppress, veg_esat, can_vpress, gb, nscaler,   &
     rdark_scaler, dayl_factor, btran, vcmax25top, jmax25top, kp25top, lnc_top,     &
-    agross, anet, gs, ci)
+    agross, anet, gs, ci, moss_fwet_liq, moss_fwet_film)
     !
     ! DESCRIPTION:
     ! Evaluates leaf-level photosynthesis at arbitrary prescribed driver
@@ -77,6 +80,12 @@ module FatesTestLeafPhotoMod
     ! stomatal_assim_model, photo_tempsens_model) and hlm_maintresp_leaf_model
     ! are HLM-namelist-controlled in production and so are not set by any call
     ! in this module. The calling driver must set them explicitly
+    !
+    ! A non-vascular PFT (fates_vascular = 0) takes the moss pathway, as in
+    ! production. It then needs moss_fwet_liq and moss_fwet_film, the two patch
+    ! moss wetness proxies production reads, and the driver must also set the
+    ! host moss settings (hlm_moss_vcmax_fwet_thresh, hlm_moss_scale_resp_by_fwet,
+    ! lb_params%moss_co2_film_min, lb_params%moss_cond_vpd_a1/b1)
   
     ! ARGUMENTS:
     integer,  intent(in)  :: pft            ! plant functional type index
@@ -102,33 +111,62 @@ module FatesTestLeafPhotoMod
     real(r8), intent(out) :: anet           ! net photosynthesis [umolC/m2/s]
     real(r8), intent(out) :: gs             ! leaf stomatal conductance [umol H2O/m2/s]
     real(r8), intent(out) :: ci             ! intracellular CO2 [Pa]
+    real(r8), intent(in), optional :: moss_fwet_liq  ! moss liquid-water wetness proxy (patch fwet_moss_liq) [0-1]; moss PFTs only
+    real(r8), intent(in), optional :: moss_fwet_film ! moss canopy wetness proxy (patch fwet_moss_canopy_tot) [0-1]; moss PFTs only
 
     ! LOCALS:
     type(leaf_capacity_type) :: cap         ! leaf biophysical capacity/dark respiration at these conditions
+    type(fates_patch_type)   :: moss_patch  ! carries the two moss wetness proxies to production's patch methods
+    logical                  :: is_moss     ! non-vascular PFT: take the moss pathway
+    real(r8)                 :: moss_wetness_scaler ! moss capacity (and respiration) wetness scaler [0-1]
+    real(r8)                 :: fwet_moss_film      ! moss wetness setting the CO2 water film [0-1]
     real(r8)                 :: mm_kco2     ! Michaelis-Menten constant for CO2 [Pa]
     real(r8)                 :: mm_ko2      ! Michaelis-Menten constant for O2 [Pa]
     real(r8)                 :: co2_cpoint  ! Michaelis-Menten constants for CO2 compensation point [Pa]
     real(r8)                 :: c13disc     ! carbon-13 discrimination (unused diagnostic here)
     integer                  :: solve_iter  ! Ci-solver iteration count (unused diagnostic here)
 
+    ! moss decision and wetness inputs, as FatesPlantRespPhotosynthMod sets them
+    is_moss = (prt_params%vascular(pft) == ifalse)
+    if (is_moss) then
+      if (.not. (present(moss_fwet_liq) .and. present(moss_fwet_film))) then
+        write(*,*) 'EvaluateLeafPhotosynthesis: moss PFT ', pft, ' needs moss_fwet_liq and moss_fwet_film'
+        error stop
+      end if
+      moss_patch%fwet_moss_liq = moss_fwet_liq
+      moss_patch%fwet_moss_canopy_tot = moss_fwet_film
+      moss_wetness_scaler = moss_patch%MossWetnessScaler()
+      fwet_moss_film = moss_patch%MossFilmWetness()
+    else
+      moss_wetness_scaler = 1.0_r8  ! exact no-op for vascular PFTs
+      fwet_moss_film = 0.0_r8       ! ignored when is_moss is false
+    end if
+
     call GetCanopyGasParameters(can_press, can_o2_ppress, veg_tempk, mm_kco2, mm_ko2, co2_cpoint)
 
     call LeafLayerCapacity(pft, veg_tempk, t_growth, t_home, nscaler,             &
       rdark_scaler, dayl_factor, btran, vcmax25top, jmax25top, kp25top, lnc_top,  &
-      cap)
+      moss_wetness_scaler, cap)
+
+    ! moss leaf respiration scaled by the same wetness factor, as in
+    ! FatesPlantRespPhotosynthMod (the only place production scales lmr)
+    if (is_moss .and. hlm_moss_scale_resp_by_fwet == itrue) then
+      cap%lmr = cap%lmr * moss_wetness_scaler
+    end if
 
     call LeafLayerPhotosynthesis(par_abs, pft, cap%vcmax, cap%jmax, cap%kp,       &
       cap%gs0, cap%gs1, cap%gs2, veg_tempk, can_press, can_co2_ppress,            &
       can_o2_ppress, veg_esat, gb, can_vpress, mm_kco2, mm_ko2, co2_cpoint,       &
-      cap%lmr, ci_tol, agross, gs, anet, c13disc, ci, solve_iter,                 &
-      .false., 0.0_r8)  ! vascular pathway: is_moss false, moss film wetness ignored
+      cap%lmr, ci_tol, agross, gs, anet, c13disc, ci, solve_iter, is_moss,        &
+      fwet_moss_film)
       
   end subroutine EvaluateLeafPhotosynthesis
   
   ! ==========================================================================
   
   subroutine LeafLayerCapacity(pft, veg_tempk, t_growth, t_home, nscaler,         &
-    rdark_scaler, dayl_factor, btran, vcmax25top, jmax25top, kp25top, lnc_top, cap)
+    rdark_scaler, dayl_factor, btran, vcmax25top, jmax25top, kp25top, lnc_top,    &
+    moss_wetness_scaler, cap)
     !
     ! DESCRIPTION:
     ! One leaf layer's photosynthetic capacity and dark respiration at the given
@@ -155,11 +193,12 @@ module FatesTestLeafPhotoMod
     real(r8),                 intent(in)  :: jmax25top    ! reference (25C, canopy-top) maximum electron transport rate [umol/m2/s]
     real(r8),                 intent(in)  :: kp25top      ! reference (25C, canopy-top) initial slope of C4 CO2 response [umol/m2/s]
     real(r8),                 intent(in)  :: lnc_top      ! leaf N content at the canopy top [gN/m2 leaf] (see LeafNitrogenContent)
+    real(r8),                 intent(in)  :: moss_wetness_scaler ! moss wetness limit on capacity [0-1]; 1 for vascular PFTs
     type(leaf_capacity_type), intent(out) :: cap          ! this layer's capacity/dark respiration at these conditions
 
     call LeafLayerBiophysicalRates(pft, vcmax25top, jmax25top, kp25top, nscaler,   &
-      veg_tempk, dayl_factor, t_growth, t_home, btran, 1.0_r8, cap%vcmax,         &
-      cap%jmax, cap%kp, cap%gs0, cap%gs1, cap%gs2)  ! 1.0: vascular moss wetness scaler
+      veg_tempk, dayl_factor, t_growth, t_home, btran, moss_wetness_scaler,       &
+      cap%vcmax, cap%jmax, cap%kp, cap%gs0, cap%gs1, cap%gs2)
 
     select case (hlm_maintresp_leaf_model)
 
